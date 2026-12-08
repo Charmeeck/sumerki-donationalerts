@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101827">
+  <title>Сумерки — панель интеграции</title>
+  <style>
+    :root{color-scheme:dark;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;background:#0b1220;color:#f4f7fb}
+    *{box-sizing:border-box}
+    body{margin:0;min-height:100vh;padding:28px;background:radial-gradient(ellipse at 50% 0%,#1d3554 0%,#0b1220 62%)}
+    main{width:min(100%,760px);margin:0 auto}
+    header,section{padding:24px;border:1px solid #33445d;border-radius:18px;background:#111c2d;margin-bottom:16px}
+    .eyebrow{font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:#9eb4ce}
+    h1{font-size:30px;margin:6px 0 8px}h2{font-size:18px;margin:0 0 16px}
+    p{color:#c3cede;line-height:1.55}
+    label{display:block;color:#cad5e4;font-size:13px;margin:14px 0 6px}
+    input,select{width:100%;padding:12px 13px;border:1px solid #40536d;border-radius:10px;background:#0b1422;color:#fff;font:inherit}
+    button{border:0;border-radius:10px;background:#2864a5;color:white;padding:11px 16px;font:600 14px system-ui;cursor:pointer}
+    button.secondary{background:#26384d}button.danger{background:#713d48}
+    button:disabled{opacity:.55;cursor:not-allowed}
+    .actions{display:flex;flex-wrap:wrap;gap:10px;margin-top:16px}
+    .grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+    .status{display:inline-flex;gap:8px;align-items:center;padding:7px 11px;border:1px solid #53677f;border-radius:999px;color:#d9e6f5;font-size:13px}
+    .status.ok{border-color:#376d4c;color:#a8e1b5}.status.warn{border-color:#806b38;color:#f2d58c}
+    .muted{color:#8fa1b8;font-size:13px}.hidden{display:none!important}.notice{margin-top:12px;color:#f1d58c;font-size:14px}
+    #message{margin:12px 0 0;min-height:22px;color:#b8d5f8;font-size:14px}
+    @media(max-width:600px){body{padding:14px}.grid{grid-template-columns:1fr}header,section{padding:18px}}
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <div class="eyebrow">Независимая интеграция OBS</div>
+    <h1>Сумерки</h1>
+    <p>Панель подключения DonationAlerts. Секреты и OAuth-токены хранятся на сервере и не передаются браузеру.</p>
+    <span id="stream-badge" class="status warn">Проверка состояния не выполнена</span>
+    <div id="message" role="status" aria-live="polite"></div>
+  </header>
+
+  <section id="login">
+    <h2>Доступ администратора</h2>
+    <label for="password">Пароль панели</label>
+    <input id="password" type="password" autocomplete="current-password" placeholder="Введи пароль Cloudflare Worker">
+    <div class="actions"><button id="login-btn">Войти и проверить</button></div>
+    <p class="muted">Пароль хранится только в sessionStorage текущей вкладки и передаётся Worker по HTTPS.</p>
+  </section>
+
+  <div id="panel" class="hidden">
+    <section>
+      <h2>DonationAlerts</h2>
+      <div id="account">Аккаунт пока не подключён.</div>
+      <div class="actions">
+        <button id="connect-btn">Подключить / переподключить</button>
+        <button id="refresh-btn" class="secondary">Обновить состояние</button>
+        <button id="disconnect-btn" class="danger">Отключить аккаунт</button>
+      </div>
+      <p class="muted">Запрашиваются только права профиля и подписки на новые донаты.</p>
+    </section>
+
+    <section>
+      <h2>Приём донатов</h2>
+      <div id="stream-state" class="muted">Состояние не загружено.</div>
+      <div class="actions">
+        <button id="start-btn">Запустить приём</button>
+        <button id="stop-btn" class="secondary">Остановить приём</button>
+      </div>
+      <p class="muted">Состояние «Подключено» означает, что Worker подтвердил подписку на канал Centrifugo.</p>
+    </section>
+
+    <section>
+      <h2>Настройки шкалы</h2>
+      <div class="grid">
+        <div><label for="current">Текущая сумма</label><input id="current" type="number" min="0" step="0.01" value="0"></div>
+        <div><label for="goal">Цель</label><input id="goal" type="number" min="0" step="0.01" value="0"></div>
+      </div>
+      <label for="currency">Валюта сбора</label>
+      <select id="currency">
+        <option>RUB</option><option>EUR</option><option>USD</option><option>BYN</option>
+        <option>KZT</option><option>UAH</option><option>BRL</option><option>TRY</option>
+      </select>
+      <div class="actions"><button id="save-btn">Сохранить настройки</button></div>
+    </section>
+  </div>
+</main>
+<script>
+(() => {
+  const WORKER = "https://sumerki-donations.charmwizard.workers.dev";
+  const $ = (id) => document.getElementById(id);
+  const message = (text, isError = false) => {
+    $("message").textContent = text;
+    $("message").style.color = isError ? "#ff9d9d" : "#b8d5f8";
+  };
+  const password = () => sessionStorage.getItem("sumerki_admin_password") || "";
+  async function api(path, method = "GET", data = null) {
+    const response = await fetch(WORKER + path, {
+      method,
+      headers: {
+        "Authorization": "Bearer " + password(),
+        ...(data ? { "Content-Type": "application/json" } : {})
+      },
+      body: data ? JSON.stringify(data) : undefined
+    });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok || result.ok === false) throw new Error(result.error || ("HTTP " + response.status));
+    return result;
+  }
+  function statusBadge(state) {
+    const badge = $("stream-badge");
+    const labels = {
+      connected: ["Приём донатов подключён", "ok"],
+      authorized: ["Аккаунт авторизован, приём запускается", "warn"],
+      error: ["Ошибка приёма донатов", "warn"],
+      not_connected: ["DonationAlerts не подключён", "warn"]
+    };
+    const pair = labels[state] || ["Состояние: " + state, "warn"];
+    badge.textContent = pair[0];
+    badge.className = "status " + pair[1];
+  }
+  async function refresh() {
+    const data = await api("/admin/status");
+    $("panel").classList.remove("hidden");
+    $("login").classList.add("hidden");
+    if (data.account) {
+      $("account").textContent = "Подключён аккаунт: " + data.account.name + " (ID " + data.account.id + ")";
+    } else {
+      $("account").textContent = "Аккаунт пока не подключён.";
+    }
+    const state = data.stream?.connection_state || "not_connected";
+    statusBadge(state);
+    $("stream-state").textContent = data.stream?.last_error
+      ? "Состояние: " + state + ". Сообщение: " + data.stream.last_error
+      : "Состояние: " + state;
+    $("current").value = (Number(data.settings.current_minor || 0) / 100).toFixed(2);
+    $("goal").value = (Number(data.settings.goal_minor || 0) / 100).toFixed(2);
+    $("currency").value = data.settings.currency || "RUB";
+  }
+  $("login-btn").addEventListener("click", async () => {
+    const value = $("password").value;
+    if (!value) return message("Введи пароль панели.", true);
+    sessionStorage.setItem("sumerki_admin_password", value);
+    try { await refresh(); message("Доступ подтверждён."); }
+    catch (error) { sessionStorage.removeItem("sumerki_admin_password"); message(error.message, true); }
+  });
+  $("connect-btn").addEventListener("click", async () => {
+    try {
+      const result = await api("/admin/oauth-url", "POST", {});
+      window.location.href = result.url;
+    } catch (error) { message(error.message, true); }
+  });
+  $("refresh-btn").addEventListener("click", async () => {
+    try { await refresh(); message("Состояние обновлено."); }
+    catch (error) { message(error.message, true); }
+  });
+  $("start-btn").addEventListener("click", async () => {
+    try { const result = await api("/admin/stream/start", "POST", {}); message(result.state || "Команда запуска отправлена."); await refresh(); }
+    catch (error) { message(error.message, true); }
+  });
+  $("stop-btn").addEventListener("click", async () => {
+    try { await api("/admin/stream/stop", "POST", {}); await refresh(); message("Приём донатов остановлен."); }
+    catch (error) { message(error.message, true); }
+  });
+  $("disconnect-btn").addEventListener("click", async () => {
+    if (!confirm("Отключить аккаунт DonationAlerts? Сумма сбора и история донатов останутся.")) return;
+    try { await api("/admin/oauth/disconnect", "POST", {}); await refresh(); message("Аккаунт отключён."); }
+    catch (error) { message(error.message, true); }
+  });
+  $("save-btn").addEventListener("click", async () => {
+    try {
+      await api("/admin/settings", "POST", {
+        current: Number($("current").value),
+        goal: Number($("goal").value),
+        currency: $("currency").value
+      });
+      message("Настройки сохранены.");
+    } catch (error) { message(error.message, true); }
+  });
+
+  if (new URLSearchParams(location.search).get("connected") === "1") {
+    message("Возврат из DonationAlerts выполнен. Проверь состояние подключения.");
+    history.replaceState({}, "", location.pathname);
+  }
+  if (password()) refresh().catch(() => {
+    sessionStorage.removeItem("sumerki_admin_password");
+    $("panel").classList.add("hidden");
+    $("login").classList.remove("hidden");
+  });
+})();
+</script>
+</body>
+</html>
