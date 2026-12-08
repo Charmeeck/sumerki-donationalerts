@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Сумерки — донат-бар v0.3.29</title>
+<title>Сумерки — донат-бар v0.3.30</title>
 <style>
   :root {
     --forest-opacity: .36;
@@ -472,7 +472,7 @@
   let completionRequested = false;
 
   // Core helpers restored for the hosted OAuth build.
-  const SETTINGS_STORAGE_KEY = 'sumerkiWidgetSettings_v1';
+  const SETTINGS_STORAGE_KEY = 'sumerkiWidgetSettings_v2';
   const AUDIO_DB_NAME = 'sumerki-stage-audio-v1';
   const AUDIO_DB_STORE = 'clips';
 
@@ -542,6 +542,7 @@
       ? 'После достижения контрольной точки сумма, кровь и фотография обновляются сразу.'
       : 'После достижения точки сумма и кровь обновляются сразу; фотография и её звук появляются через ' + v + ' секунд.';
     rescheduleStageQueue();
+    saveSettings();
   }
   function setSoundEnabled(value) {
     soundEnabled = Boolean(value);
@@ -1351,7 +1352,7 @@
 
   // Adapter for the independent Sumerki Cloudflare bridge.
   window.SumerkiWidget = {
-    getState: () => ({ current: amount, goal, currency: String(daCurrency || 'RUB') }),
+    getState: () => ({ current: amount, goal, currency: String(daCurrency || 'RUB'), stageDelaySeconds }),
     setBaseline: state => {
       if (!state || typeof state !== 'object') return;
       const nextGoal = Number(state.goal_amount);
