@@ -32,10 +32,15 @@ function htmlPage(title, message, appBaseUrl, ok = true) {
   );
 }
 
-function corsHeaders(request, env) {
+function corsHeaders(request, env, publicRead = false) {
   const origin = request.headers.get("Origin");
   const headers = { "Vary": "Origin" };
-  if (origin && origin === env.ALLOWED_ORIGIN) {
+  if (publicRead) {
+    headers["Access-Control-Allow-Origin"] = "*";
+    headers["Access-Control-Allow-Methods"] = "GET, OPTIONS";
+    headers["Access-Control-Allow-Headers"] = "Content-Type";
+    headers["Access-Control-Max-Age"] = "600";
+  } else if (origin && origin === env.ALLOWED_ORIGIN) {
     headers["Access-Control-Allow-Origin"] = origin;
     headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS";
     headers["Access-Control-Allow-Headers"] = "Authorization, Content-Type";
@@ -44,9 +49,9 @@ function corsHeaders(request, env) {
   return headers;
 }
 
-function withCors(response, request, env) {
+function withCors(response, request, env, publicRead = false) {
   const headers = new Headers(response.headers);
-  for (const [key, value] of Object.entries(corsHeaders(request, env))) headers.set(key, value);
+  for (const [key, value] of Object.entries(corsHeaders(request, env, publicRead))) headers.set(key, value);
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
 }
 
@@ -361,7 +366,8 @@ export default {
     const url = new URL(request.url);
     const pathname = url.pathname;
     if (request.method === "OPTIONS") {
-      const headers = corsHeaders(request, env);
+      const publicRead = pathname === "/api/state";
+      const headers = corsHeaders(request, env, publicRead);
       if (!headers["Access-Control-Allow-Origin"]) return new Response(null, { status: 403 });
       return new Response(null, { status: 204, headers });
     }
@@ -369,7 +375,7 @@ export default {
       return withCors(json({ ok: true, service: "Sumerki DonationAlerts Worker", version: "0.1.0" }), request, env);
     }
     if (pathname === "/oauth/callback" && request.method === "GET") return await oauthCallback(request, env);
-    if (pathname === "/api/state" && request.method === "GET") return withCors(await publicState(env), request, env);
+    if (pathname === "/api/state" && request.method === "GET") return withCors(await publicState(env), request, env, true);
     if (pathname.startsWith("/admin/")) {
       return withCors(await handleAdmin(request, env, pathname), request, env);
     }
@@ -392,9 +398,10 @@ export class DonationAlertsStream {
       await this.ctx.storage.put("enabled", true);
       try {
         await this.connect();
-        return json({ ok: true, state: "connecting" });
+        return json({ ok: true, state: "connected" });
       } catch (error) {
         await this.setError(error);
+        await this.scheduleReconnect(30000);
         return json({ ok: false, state: "error", error: String(error.message || error).slice(0, 250) }, 502);
       }
     }
@@ -442,7 +449,7 @@ export class DonationAlertsStream {
     });
     socket.addEventListener("close", () => {
       if (this.socket === socket) this.socket = null;
-      if (this.ctx.storage.get("enabled")) this.scheduleReconnect(10000);
+      this.scheduleReconnect(10000);
     });
     socket.addEventListener("error", () => {
       this.scheduleReconnect(10000);
