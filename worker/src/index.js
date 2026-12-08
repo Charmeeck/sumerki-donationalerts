@@ -1,589 +1,1036 @@
-const API_BASE = "https://www.donationalerts.com/api/v1";
-const OAUTH_TOKEN_URL = "https://www.donationalerts.com/oauth/token";
-const OAUTH_AUTHORIZE_URL = "https://www.donationalerts.com/oauth/authorize";
-const CENTRIFUGO_URL = "wss://centrifugo.donationalerts.com/connection/websocket";
-const REQUIRED_SCOPES = ["oauth-user-show", "oauth-donation-subscribe"];
-const SUPPORTED_CURRENCIES = new Set(["RUB", "EUR", "USD", "BYN", "KZT", "UAH", "BRL", "TRY"]);
+import { DurableObject } from 'cloudflare:workers';
+
+const DA_API = 'https://www.donationalerts.com/api/v1';
+const DA_OAUTH = 'https://www.donationalerts.com/oauth';
+const DA_WS = 'wss://centrifugo.donationalerts.com/connection/websocket';
+const OAUTH_SCOPES = 'oauth-user-show oauth-donation-subscribe';
+const CURRENCIES = new Set(['RUB','USD','EUR','KZT','UAH','BYN','BRL','TRY']);
+const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
 function json(data, status = 200, headers = {}) {
   return new Response(JSON.stringify(data), {
     status,
-    headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", ...headers },
+    headers: Object.assign({
+      'content-type': 'application/json; charset=utf-8',
+      'cache-control': 'no-store'
+    }, headers)
   });
 }
-
-function escapeHtml(value) {
-  return String(value).replace(/[&<>"']/g, (char) => ({
-    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
-  })[char]);
+function corsHeaders(request, env) {
+  const h = new Headers({
+    'Vary': 'Origin',
+    'Access-Control-Allow-Methods': 'GET,POST,OPTIONS',
+    'Access-Control-Allow-Headers': 'Authorization,Content-Type',
+    'Access-Control-Max-Age': '86400'
+  });
+  const origin = request.headers.get('Origin');
+  if (origin && origin === env.ALLOWED_ORIGIN) h.set('Access-Control-Allow-Origin', origin);
+  return h;
 }
-
-function htmlPage(title, message, appBaseUrl, ok = true) {
-  const color = ok ? "#91d5a5" : "#ff9d9d";
-  const backUrl = (appBaseUrl || "https://charmeeck.github.io/sumerki-donationalerts").replace(/\/$/, "") + "/admin.html";
-  return new Response(
-    "<!doctype html><html lang=\"ru\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">" +
-    "<title>" + escapeHtml(title) + "</title><body style=\"margin:0;background:#0b1220;color:#f4f7fb;font:16px system-ui;display:grid;min-height:100vh;place-items:center\">" +
-    "<main style=\"max-width:560px;margin:24px;padding:32px;border:1px solid #33445d;border-radius:18px;background:#111c2d\">" +
-    "<h1 style=\"color:" + color + "\">" + escapeHtml(title) + "</h1><p style=\"line-height:1.6\">" + escapeHtml(message) + "</p>" +
-    "<a style=\"color:#9bc8ff\" href=\"" + escapeHtml(backUrl) + "\">Вернуться в панель</a>" +
-    "</main></body></html>",
-    { status: ok ? 200 : 400, headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } },
-  );
-}
-
-function corsHeaders(request, env, publicRead = false) {
-  const origin = request.headers.get("Origin");
-  const headers = { "Vary": "Origin" };
-  if (publicRead) {
-    headers["Access-Control-Allow-Origin"] = "*";
-    headers["Access-Control-Allow-Methods"] = "GET, OPTIONS";
-    headers["Access-Control-Allow-Headers"] = "Content-Type";
-    headers["Access-Control-Max-Age"] = "600";
-  } else if (origin && origin === env.ALLOWED_ORIGIN) {
-    headers["Access-Control-Allow-Origin"] = origin;
-    headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS";
-    headers["Access-Control-Allow-Headers"] = "Authorization, Content-Type";
-    headers["Access-Control-Max-Age"] = "600";
-  }
-  return headers;
-}
-
-function withCors(response, request, env, publicRead = false) {
+function withCors(response, request, env) {
   const headers = new Headers(response.headers);
-  for (const [key, value] of Object.entries(corsHeaders(request, env, publicRead))) headers.set(key, value);
-  return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+  for (const [key, value] of corsHeaders(request, env)) headers.set(key, value);
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers
+  });
 }
-
-function base64Url(bytes) {
-  let binary = "";
+function originAllowed(request, env) {
+  const origin = request.headers.get('Origin');
+  return !origin || origin === env.ALLOWED_ORIGIN;
+}
+function randomHex(bytes = 32) {
+  const data = crypto.getRandomValues(new Uint8Array(bytes));
+  return Array.from(data, value => value.toString(16).padStart(2, '0')).join('');
+}
+function toBase64(bytes) {
+  let binary = '';
   for (const byte of bytes) binary += String.fromCharCode(byte);
-  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+  return btoa(binary);
 }
-
-function fromBase64Url(value) {
-  const base64 = value.replace(/-/g, "+").replace(/_/g, "/");
-  const padded = base64 + "=".repeat((4 - base64.length % 4) % 4);
-  const binary = atob(padded);
-  return Uint8Array.from(binary, (char) => char.charCodeAt(0));
+function fromBase64(value) {
+  const binary = atob(value);
+  return Uint8Array.from(binary, char => char.charCodeAt(0));
 }
-
 async function sha256Hex(value) {
-  const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
-  return [...new Uint8Array(hash)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(value)));
+  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
 }
-
-function decodeEncryptionKey(env) {
-  if (!env.APP_ENCRYPTION_KEY) throw new Error("APP_ENCRYPTION_KEY is not configured");
-  const normalized = env.APP_ENCRYPTION_KEY.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
-  const key = fromBase64Url(normalized);
-  if (key.length !== 32) throw new Error("APP_ENCRYPTION_KEY must contain 32 random bytes encoded as Base64");
-  return key;
+async function encryptionKey(env) {
+  if (!env.APP_ENCRYPTION_KEY) throw new Error('Не задан APP_ENCRYPTION_KEY.');
+  const raw = fromBase64(env.APP_ENCRYPTION_KEY.trim());
+  if (raw.length !== 32) throw new Error('APP_ENCRYPTION_KEY должен быть Base64 от 32 случайных байт.');
+  return crypto.subtle.importKey('raw', raw, { name: 'AES-GCM' }, false, ['encrypt','decrypt']);
 }
-
-async function encryptSecret(value, env) {
-  const key = await crypto.subtle.importKey("raw", decodeEncryptionKey(env), "AES-GCM", false, ["encrypt"]);
+async function encryptJson(env, value) {
+  const key = await encryptionKey(env);
   const iv = crypto.getRandomValues(new Uint8Array(12));
-  const cipher = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, new TextEncoder().encode(value));
-  return base64Url(iv) + "." + base64Url(new Uint8Array(cipher));
+  const plaintext = new TextEncoder().encode(JSON.stringify(value));
+  const ciphertext = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, plaintext);
+  const packed = new Uint8Array(iv.length + ciphertext.byteLength);
+  packed.set(iv, 0);
+  packed.set(new Uint8Array(ciphertext), iv.length);
+  return toBase64(packed);
 }
-
-async function decryptSecret(value, env) {
-  const parts = String(value).split(".");
-  if (!parts[0] || !parts[1]) throw new Error("Encrypted credential has an invalid format");
-  const key = await crypto.subtle.importKey("raw", decodeEncryptionKey(env), "AES-GCM", false, ["decrypt"]);
-  const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: fromBase64Url(parts[0]) }, key, fromBase64Url(parts[1]));
-  return new TextDecoder().decode(plain);
+async function decryptJson(env, packedValue) {
+  const key = await encryptionKey(env);
+  const packed = fromBase64(packedValue);
+  if (packed.length < 29) throw new Error('Повреждён зашифрованный блок.');
+  const plaintext = await crypto.subtle.decrypt(
+    { name: 'AES-GCM', iv: packed.slice(0, 12) },
+    key,
+    packed.slice(12)
+  );
+  return JSON.parse(new TextDecoder().decode(plaintext));
 }
-
-function safeEqual(a, b) {
-  const left = new TextEncoder().encode(String(a || ""));
-  const right = new TextEncoder().encode(String(b || ""));
-  let diff = left.length ^ right.length;
-  const length = Math.max(left.length, right.length);
-  for (let i = 0; i < length; i++) diff |= (left[i] || 0) ^ (right[i] || 0);
-  return diff === 0;
+async function readJson(request) {
+  try { return await request.json(); } catch (_) { return {}; }
 }
-
-async function requireAdmin(request, env) {
-  if (!env.ADMIN_PASSWORD) return json({ ok: false, error: "ADMIN_PASSWORD is not configured" }, 503);
-  const header = request.headers.get("Authorization") || "";
-  const supplied = header.startsWith("Bearer ") ? header.slice(7) : "";
-  if (!safeEqual(supplied, env.ADMIN_PASSWORD)) return json({ ok: false, error: "Unauthorized" }, 401);
-  return null;
-}
-
-function minorUnits(amount) {
-  const number = Number(amount);
-  if (!Number.isFinite(number) || number < 0 || number > 1000000000) throw new Error("Invalid monetary amount");
-  return Math.round(number * 100);
-}
-
-async function postForm(url, params) {
-  const body = new URLSearchParams();
-  for (const [key, value] of Object.entries(params)) if (value !== undefined && value !== null) body.set(key, String(value));
-  const response = await fetch(url, {
-    method: "POST",
-    headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" },
-    body: body.toString(),
-  });
-  const result = await response.json().catch(() => ({}));
+async function daFetch(url, options = {}) {
+  const response = await fetch(url, options);
+  const data = await response.json().catch(() => ({}));
   if (!response.ok) {
-    const message = result.error_description || result.message || result.error || "DonationAlerts returned HTTP " + response.status;
-    throw new Error(String(message).slice(0, 240));
+    throw new Error('DonationAlerts: ' + (data.message || data.error_description || ('HTTP ' + response.status)));
   }
-  return result;
+  return data;
 }
+function workerBase(env) {
+  return String(env.WORKER_BASE_URL || '').replace(/\/+$/, '');
+}
+function authToken(request) {
+  const match = String(request.headers.get('Authorization') || '').match(/^Bearer\s+(.+)$/i);
+  return match ? match[1].trim() : '';
+}
+async function accountFromSession(request, env) {
+  const token = authToken(request);
+  if (!token) return null;
+  const tokenHash = await sha256Hex(token);
+  return env.DB.prepare(
+    'SELECT a.account_id,a.da_user_id,a.username,a.payload_enc,a.current_amount,a.goal_amount,a.currency,a.widget_key_hash,a.widget_key_enc,a.created_at,a.updated_at ' +
+    'FROM sessions s JOIN accounts a ON a.account_id=s.account_id ' +
+    'WHERE s.token_hash=? AND s.expires_at>?'
+  ).bind(tokenHash, Date.now()).first();
+}
+async function accountFromWidgetKey(key, env) {
+  if (!key || String(key).length < 32 || String(key).length > 128) return null;
+  const hash = await sha256Hex(key);
+  return env.DB.prepare(
+    'SELECT account_id,da_user_id,username,current_amount,goal_amount,currency ' +
+    'FROM accounts WHERE widget_key_hash=?'
+  ).bind(hash).first();
+}
+async function readAccountTokens(accountId, env) {
+  const row = await env.DB.prepare('SELECT payload_enc FROM accounts WHERE account_id=?').bind(accountId).first();
+  return row && row.payload_enc ? decryptJson(env, row.payload_enc) : null;
+}
+async function writeAccountTokens(accountId, tokenData, env) {
+  const encrypted = await encryptJson(env, tokenData);
+  await env.DB.prepare(
+    'UPDATE accounts SET payload_enc=?,token_expires_at=?,username=?,updated_at=? WHERE account_id=?'
+  ).bind(
+    encrypted,
+    Number(tokenData.expires_at || 0),
+    String(tokenData.username || 'DonationAlerts'),
+    new Date().toISOString(),
+    accountId
+  ).run();
+}
+function extractDonationPublication(message) {
+  const push = message && message.push || null;
+  const resultChannel = String(message && message.result && message.result.channel || '');
+  const pushChannel = String(push && push.channel || '');
+  const channel = String(
+    pushChannel ||
+    message && message.result && message.result.pub && message.result.pub.channel ||
+    message && message.pub && message.pub.channel ||
+    resultChannel ||
+    message && message.channel ||
+    ''
+  );
 
-async function fetchProfile(accessToken) {
-  const response = await fetch(API_BASE + "/user/oauth", {
-    headers: { Authorization: "Bearer " + accessToken, Accept: "application/json" },
-  });
-  const result = await response.json().catch(() => ({}));
-  if (!response.ok || !result.data?.id || !result.data?.socket_connection_token) {
-    throw new Error("DonationAlerts profile request failed (HTTP " + response.status + ")");
+  // DonationAlerts' documented envelope uses result.channel + result.data.
+  // Generic Centrifugo publications may instead use push.pub or pub.
+  let publication =
+    push && push.pub ||
+    message && message.result && message.result.pub ||
+    message && message.pub ||
+    null;
+
+  if (
+    !publication &&
+    resultChannel.startsWith('$alerts:donation_') &&
+    message && message.result &&
+    Object.prototype.hasOwnProperty.call(message.result, 'data')
+  ) {
+    publication = {
+      channel: resultChannel,
+      data: message.result.data
+    };
   }
-  return result.data;
-}
-
-async function getCredentialRow(env) {
-  return await env.DB.prepare(
-    "SELECT streamer_user_id, streamer_name, access_token_enc, refresh_token_enc, token_expires_at, scopes FROM oauth_credentials WHERE id = 1"
-  ).first();
-}
-
-async function getValidCredentials(env) {
-  const row = await getCredentialRow(env);
-  if (!row) throw new Error("DonationAlerts is not connected");
-  let accessToken = await decryptSecret(row.access_token_enc, env);
-  let refreshToken = await decryptSecret(row.refresh_token_enc, env);
-  if (Number(row.token_expires_at) <= Math.floor(Date.now() / 1000) + 300) {
-    const refreshed = await postForm(OAUTH_TOKEN_URL, {
-      grant_type: "refresh_token",
-      refresh_token: refreshToken,
-      client_id: env.DA_CLIENT_ID,
-      client_secret: env.DA_CLIENT_SECRET,
-      scope: row.scopes || REQUIRED_SCOPES.join(" "),
-    });
-    if (!refreshed.access_token || !refreshed.expires_in) throw new Error("DonationAlerts refresh response was incomplete");
-    accessToken = refreshed.access_token;
-    refreshToken = refreshed.refresh_token || refreshToken;
-    await env.DB.prepare(
-      "UPDATE oauth_credentials SET access_token_enc = ?, refresh_token_enc = ?, token_expires_at = ?, updated_at = CURRENT_TIMESTAMP WHERE id = 1"
-    ).bind(
-      await encryptSecret(accessToken, env),
-      await encryptSecret(refreshToken, env),
-      Math.floor(Date.now() / 1000) + Number(refreshed.expires_in),
-    ).run();
-  }
-  return { row, accessToken };
-}
-
-function getStreamStub(env) {
-  const id = env.DA_STREAM.idFromName("sumerki-primary-stream");
-  return env.DA_STREAM.get(id);
-}
-
-async function startOAuth(env) {
-  if (!env.DA_CLIENT_ID || !env.DA_CLIENT_SECRET || !env.WORKER_BASE_URL) {
-    return json({ ok: false, error: "DonationAlerts OAuth settings are not configured" }, 503);
-  }
-  const state = base64Url(crypto.getRandomValues(new Uint8Array(32)));
-  const now = Math.floor(Date.now() / 1000);
-  await env.DB.prepare("DELETE FROM oauth_states WHERE expires_at <= ?").bind(now).run();
-  await env.DB.prepare("INSERT INTO oauth_states (state_hash, created_at, expires_at) VALUES (?, ?, ?)")
-    .bind(await sha256Hex(state), now, now + 600).run();
-
-  const authorize = new URL(OAUTH_AUTHORIZE_URL);
-  authorize.searchParams.set("client_id", env.DA_CLIENT_ID);
-  authorize.searchParams.set("redirect_uri", env.WORKER_BASE_URL.replace(/\/$/, "") + "/oauth/callback");
-  authorize.searchParams.set("response_type", "code");
-  authorize.searchParams.set("scope", REQUIRED_SCOPES.join(" "));
-  authorize.searchParams.set("state", state);
-  return json({ ok: true, url: authorize.toString() });
-}
-
-async function oauthCallback(request, env) {
-  const url = new URL(request.url);
-  const code = url.searchParams.get("code");
-  const state = url.searchParams.get("state");
-  const oauthError = url.searchParams.get("error");
-  if (oauthError) return htmlPage("Авторизация не завершена", "DonationAlerts отклонил запрос авторизации.", env.APP_BASE_URL, false);
-  if (!code || !state) return htmlPage("Ошибка авторизации", "В callback не поступил code или state.", env.APP_BASE_URL, false);
-
-  const stateHash = await sha256Hex(state);
-  const now = Math.floor(Date.now() / 1000);
-  const stateRow = await env.DB.prepare("SELECT state_hash FROM oauth_states WHERE state_hash = ? AND expires_at > ?")
-    .bind(stateHash, now).first();
-  if (!stateRow) return htmlPage("Ошибка безопасности", "Ссылка авторизации устарела или уже использована. Запусти подключение заново.", env.APP_BASE_URL, false);
-  await env.DB.prepare("DELETE FROM oauth_states WHERE state_hash = ?").bind(stateHash).run();
-
-  try {
-    const redirectUri = env.WORKER_BASE_URL.replace(/\/$/, "") + "/oauth/callback";
-    const tokens = await postForm(OAUTH_TOKEN_URL, {
-      grant_type: "authorization_code",
-      client_id: env.DA_CLIENT_ID,
-      client_secret: env.DA_CLIENT_SECRET,
-      redirect_uri: redirectUri,
-      code,
-    });
-    if (!tokens.access_token || !tokens.refresh_token || !tokens.expires_in) throw new Error("DonationAlerts token response was incomplete");
-
-    const profile = await fetchProfile(tokens.access_token);
-    const accessEnc = await encryptSecret(tokens.access_token, env);
-    const refreshEnc = await encryptSecret(tokens.refresh_token, env);
-    const scopes = REQUIRED_SCOPES.join(" ");
-    await env.DB.prepare(
-      "INSERT INTO oauth_credentials (id, streamer_user_id, streamer_name, access_token_enc, refresh_token_enc, token_expires_at, scopes, updated_at) " +
-      "VALUES (1, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP) " +
-      "ON CONFLICT(id) DO UPDATE SET streamer_user_id=excluded.streamer_user_id, streamer_name=excluded.streamer_name, " +
-      "access_token_enc=excluded.access_token_enc, refresh_token_enc=excluded.refresh_token_enc, token_expires_at=excluded.token_expires_at, " +
-      "scopes=excluded.scopes, updated_at=CURRENT_TIMESTAMP"
-    ).bind(
-      String(profile.id),
-      String(profile.name || profile.code || "DonationAlerts user"),
-      accessEnc,
-      refreshEnc,
-      now + Number(tokens.expires_in),
-      scopes,
-    ).run();
-
-    await env.DB.prepare(
-      "UPDATE integration_status SET connection_state = 'authorized', connected_at = ?, last_error = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = 1"
-    ).bind(now).run();
-
-    let streamStarted = false;
-    try {
-      const stub = getStreamStub(env);
-      const response = await stub.fetch("https://internal/start", { method: "POST" });
-      streamStarted = response.ok;
-    } catch (error) {
-      await env.DB.prepare(
-        "UPDATE integration_status SET connection_state = 'authorized', last_error = ?, updated_at = CURRENT_TIMESTAMP WHERE id = 1"
-      ).bind(String(error.message || error).slice(0, 300)).run();
-    }
-
-    const destination = new URL(env.APP_BASE_URL.replace(/\/$/, "") + "/admin.html");
-    destination.searchParams.set("connected", "1");
-    if (!streamStarted) destination.searchParams.set("stream", "pending");
-    return Response.redirect(destination.toString(), 303);
-  } catch (error) {
-    await env.DB.prepare(
-      "UPDATE integration_status SET connection_state = 'error', last_error = ?, updated_at = CURRENT_TIMESTAMP WHERE id = 1"
-    ).bind(String(error.message || error).slice(0, 300)).run().catch(() => {});
-    return htmlPage("Не удалось подключить DonationAlerts", String(error.message || error).slice(0, 300), env.APP_BASE_URL, false);
-  }
-}
-
-async function adminStatus(env) {
-  const [credential, settings, status] = await Promise.all([
-    env.DB.prepare("SELECT streamer_user_id, streamer_name, token_expires_at, scopes FROM oauth_credentials WHERE id = 1").first(),
-    env.DB.prepare("SELECT currency, current_minor, goal_minor, updated_at FROM app_settings WHERE id = 1").first(),
-    env.DB.prepare("SELECT connection_state, connected_at, last_message_at, last_donation_at, last_error FROM integration_status WHERE id = 1").first(),
-  ]);
+  if (!publication) return null;
   return {
-    ok: true,
-    account: credential ? { id: credential.streamer_user_id, name: credential.streamer_name, tokenExpiresAt: credential.token_expires_at } : null,
-    settings: settings || { currency: "RUB", current_minor: 0, goal_minor: 0 },
-    stream: status || { connection_state: "not_connected", last_error: null },
+    channel: String(publication.channel || channel),
+    payload: Object.prototype.hasOwnProperty.call(publication, 'data')
+      ? publication.data
+      : publication
   };
 }
 
-async function handleAdmin(request, env, pathname) {
-  const authError = await requireAdmin(request, env);
-  if (authError) return authError;
-
-  if (pathname === "/admin/oauth-url" && request.method === "POST") return await startOAuth(env);
-  if (pathname === "/admin/status" && request.method === "GET") return json(await adminStatus(env));
-
-  if (pathname === "/admin/settings" && request.method === "POST") {
-    const body = await request.json().catch(() => null);
-    if (!body) return json({ ok: false, error: "Invalid JSON" }, 400);
-    const currency = String(body.currency || "").toUpperCase();
-    if (!SUPPORTED_CURRENCIES.has(currency)) return json({ ok: false, error: "Unsupported currency" }, 400);
-    let currentMinor, goalMinor;
-    try {
-      currentMinor = minorUnits(body.current);
-      goalMinor = minorUnits(body.goal);
-    } catch (error) {
-      return json({ ok: false, error: error.message }, 400);
-    }
-    await env.DB.prepare(
-      "UPDATE app_settings SET currency = ?, current_minor = ?, goal_minor = ?, updated_at = CURRENT_TIMESTAMP WHERE id = 1"
-    ).bind(currency, currentMinor, goalMinor).run();
-    return json({ ok: true });
-  }
-
-  if (pathname === "/admin/stream/start" && request.method === "POST") {
-    try {
-      const response = await getStreamStub(env).fetch("https://internal/start", { method: "POST" });
-      return json(await response.json().catch(() => ({ ok: response.ok })), response.status);
-    } catch (error) {
-      return json({ ok: false, error: String(error.message || error).slice(0, 300) }, 500);
-    }
-  }
-
-  if (pathname === "/admin/stream/stop" && request.method === "POST") {
-    try {
-      const response = await getStreamStub(env).fetch("https://internal/stop", { method: "POST" });
-      return json(await response.json().catch(() => ({ ok: response.ok })), response.status);
-    } catch (error) {
-      return json({ ok: false, error: String(error.message || error).slice(0, 300) }, 500);
-    }
-  }
-
-  if (pathname === "/admin/oauth/disconnect" && request.method === "POST") {
-    try { await getStreamStub(env).fetch("https://internal/stop", { method: "POST" }); } catch {}
-    await env.DB.prepare("DELETE FROM oauth_credentials WHERE id = 1").run();
-    await env.DB.prepare(
-      "UPDATE integration_status SET connection_state = 'not_connected', connected_at = NULL, last_error = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = 1"
-    ).run();
-    return json({ ok: true });
-  }
-
-  return json({ ok: false, error: "Not found" }, 404);
+function listener(env, accountId) {
+  return env.LISTENER.get(env.LISTENER.idFromName(String(accountId)));
 }
-
-async function publicState(env) {
-  const row = await env.DB.prepare("SELECT currency, current_minor, goal_minor, updated_at FROM app_settings WHERE id = 1").first();
-  if (!row) return json({ ok: false, error: "Settings not initialized" }, 503);
-  const current = Number(row.current_minor) / 100;
-  const goal = Number(row.goal_minor) / 100;
-  return json({
-    ok: true,
-    currency: row.currency,
-    current,
-    goal,
-    currentMinor: Number(row.current_minor),
-    goalMinor: Number(row.goal_minor),
-    progress: goal > 0 ? Math.min(100, Math.max(0, (current / goal) * 100)) : 0,
-    updatedAt: row.updated_at,
+async function listenerCommand(env, accountId, path) {
+  return listener(env, accountId).fetch('https://listener.internal' + path, {
+    method: 'POST',
+    headers: { 'x-sumerki-internal': env.INTERNAL_SECRET || '', 'x-account-id': String(accountId) }
   });
+}
+function validateAmounts(body) {
+  const current = Number(body.current_amount);
+  const goal = Number(body.goal_amount);
+  const currency = String(body.currency || 'RUB').toUpperCase();
+  if (!Number.isFinite(current) || current < 0 || current > 1e12 ||
+      !Number.isFinite(goal) || goal <= 0 || goal > 1e12 || !CURRENCIES.has(currency)) {
+    return { error: 'Проверь текущую сумму, цель и валюту.' };
+  }
+  return { current, goal, currency };
+}
+function widgetUrl(env, key) {
+  const base = String(env.WIDGET_PAGE_URL || '');
+  const url = new URL(base);
+  url.searchParams.set('key', key);
+  return url.toString();
+}
+async function createOwnerSession(accountId, env) {
+  const token = randomHex(32);
+  const hash = await sha256Hex(token);
+  const expiresAt = Date.now() + SESSION_TTL_MS;
+  await env.DB.prepare(
+    'INSERT INTO sessions (token_hash,account_id,expires_at,created_at) VALUES (?,?,?,?)'
+  ).bind(hash, accountId, expiresAt, new Date().toISOString()).run();
+  return token;
+}
+async function api(request, env) {
+  const url = new URL(request.url);
+  const path = url.pathname;
+
+  if (path === '/health' && request.method === 'GET') {
+    return json({ ok: true, service: 'Sumerki DonationAlerts Worker', version: '2.7' });
+  }
+
+  if (path === '/api/oauth/start' && request.method === 'POST') {
+    if (!env.DA_CLIENT_ID || !env.DA_CLIENT_SECRET) {
+      return json({ ok: false, error: 'В Cloudflare ещё не заданы DA_CLIENT_ID и DA_CLIENT_SECRET.' }, 503);
+    }
+    const body = await readJson(request);
+    const amounts = validateAmounts(body);
+    if (amounts.error) return json({ ok: false, error: amounts.error }, 400);
+    const clientNonce = String(body.client_nonce || '');
+    if (!/^[a-f0-9]{64}$/i.test(clientNonce)) return json({ ok: false, error: 'Не удалось подтвердить браузерную сессию. Обнови страницу и попробуй ещё раз.' }, 400);
+
+    await env.DB.prepare('DELETE FROM oauth_state WHERE expires_at<?').bind(Date.now()).run();
+    const state = randomHex(32);
+    await env.DB.prepare(
+      'INSERT INTO oauth_state (state,current_amount,goal_amount,currency,client_nonce,expires_at,created_at) VALUES (?,?,?,?,?,?,?)'
+    ).bind(
+      state, amounts.current, amounts.goal, amounts.currency, clientNonce,
+      Date.now() + 10 * 60 * 1000, new Date().toISOString()
+    ).run();
+
+    const params = new URLSearchParams({
+      client_id: env.DA_CLIENT_ID,
+      redirect_uri: workerBase(env) + '/oauth/callback',
+      response_type: 'code',
+      scope: OAUTH_SCOPES,
+      state
+    });
+    return json({ ok: true, authorize_url: DA_OAUTH + '/authorize?' + params.toString() });
+  }
+
+  if (path === '/oauth/callback' && request.method === 'GET') {
+    const code = url.searchParams.get('code');
+    const state = url.searchParams.get('state');
+    const oauthError = url.searchParams.get('error');
+    if (oauthError) return new Response('DonationAlerts отменил подключение: ' + oauthError, { status: 400 });
+    if (!code || !state) return new Response('DonationAlerts не вернул code или state.', { status: 400 });
+
+    const savedState = await env.DB.prepare(
+      'SELECT current_amount,goal_amount,currency,client_nonce,expires_at FROM oauth_state WHERE state=?'
+    ).bind(state).first();
+    await env.DB.prepare('DELETE FROM oauth_state WHERE state=?').bind(state).run();
+    if (!savedState || Number(savedState.expires_at) < Date.now()) {
+      return new Response('Ссылка авторизации устарела. Вернись в панель и нажми подключение ещё раз.', { status: 400 });
+    }
+
+    try {
+      const tokenData = await daFetch(DA_OAUTH + '/token', {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
+        body: new URLSearchParams({
+          grant_type: 'authorization_code',
+          client_id: env.DA_CLIENT_ID,
+          client_secret: env.DA_CLIENT_SECRET,
+          redirect_uri: workerBase(env) + '/oauth/callback',
+          code
+        })
+      });
+      if (!tokenData.access_token) throw new Error('DonationAlerts не вернул access_token.');
+
+      const profileResponse = await daFetch(DA_API + '/user/oauth', {
+        headers: { Authorization: 'Bearer ' + tokenData.access_token, Accept: 'application/json' }
+      });
+      const profile = profileResponse.data || {};
+      if (!profile.id || !profile.socket_connection_token) {
+        throw new Error('Не получен профиль или Centrifugo token. Проверь разрешения приложения.');
+      }
+
+      const userId = String(profile.id);
+      const username = String(profile.name || profile.code || 'DonationAlerts').slice(0, 100);
+      const existing = await env.DB.prepare('SELECT account_id,widget_key_hash,widget_key_enc FROM accounts WHERE da_user_id=?')
+        .bind(userId).first();
+      const accountId = existing ? String(existing.account_id) : randomHex(16);
+      const widgetKey = existing && existing.widget_key_enc
+        ? await decryptJson(env, existing.widget_key_enc)
+        : randomHex(32);
+      const widgetHash = await sha256Hex(widgetKey);
+      const widgetEncrypted = await encryptJson(env, widgetKey);
+      const tokenRecord = {
+        access_token: tokenData.access_token,
+        refresh_token: tokenData.refresh_token || '',
+        expires_at: Date.now() + Number(tokenData.expires_in || 3600) * 1000,
+        user_id: userId,
+        username
+      };
+      const tokenEncrypted = await encryptJson(env, tokenRecord);
+      const now = new Date().toISOString();
+
+      if (existing) {
+        await env.DB.prepare(
+          'UPDATE accounts SET username=?,payload_enc=?,token_expires_at=?,current_amount=?,goal_amount=?,currency=?,updated_at=? WHERE account_id=?'
+        ).bind(
+          username, tokenEncrypted, tokenRecord.expires_at,
+          Number(savedState.current_amount), Number(savedState.goal_amount), String(savedState.currency),
+          now, accountId
+        ).run();
+        if (!existing.widget_key_hash || !existing.widget_key_enc) {
+          await env.DB.prepare('UPDATE accounts SET widget_key_hash=?,widget_key_enc=? WHERE account_id=?')
+            .bind(widgetHash, widgetEncrypted, accountId).run();
+        }
+      } else {
+        await env.DB.prepare(
+          'INSERT INTO accounts (account_id,da_user_id,username,payload_enc,token_expires_at,current_amount,goal_amount,currency,widget_key_hash,widget_key_enc,created_at,updated_at) ' +
+          'VALUES (?,?,?,?,?,?,?,?,?,?,?,?)'
+        ).bind(
+          accountId, userId, username, tokenEncrypted, tokenRecord.expires_at,
+          Number(savedState.current_amount), Number(savedState.goal_amount), String(savedState.currency),
+          widgetHash, widgetEncrypted, now, now
+        ).run();
+      }
+
+      const sessionToken = await createOwnerSession(accountId, env);
+      const started = await listenerCommand(env, accountId, '/start');
+      if (!started.ok) throw new Error('Аккаунт авторизован, но не удалось запустить приём донатов.');
+
+      const destination = new URL(String(env.ADMIN_PAGE_URL || ''));
+      destination.hash = 'session=' + encodeURIComponent(sessionToken) + '&nonce=' + encodeURIComponent(String(savedState.client_nonce));
+      return Response.redirect(destination.toString(), 302);
+    } catch (error) {
+      console.error('DonationAlerts OAuth callback failed:', error && error.message || error);
+      return new Response(
+        'Не удалось завершить подключение DonationAlerts. Проверь Client ID/Secret и разрешения. Подробности смотри в Worker Logs.',
+        { status: 502 }
+      );
+    }
+  }
+
+  if (path === '/api/state' && request.method === 'GET') {
+    const account = await accountFromWidgetKey(url.searchParams.get('key') || '', env);
+    if (!account) return json({ ok: false, error: 'Неверная ссылка виджета.' }, 404);
+    return json({
+      current_amount: Number(account.current_amount),
+      goal_amount: Number(account.goal_amount),
+      currency: String(account.currency || 'RUB'),
+      username: String(account.username || '')
+    });
+  }
+
+  if (path === '/api/me' && request.method === 'GET') {
+    const account = await accountFromSession(request, env);
+    if (!account) return json({ ok: false, error: 'Сессия завершилась. Подключи DonationAlerts заново.' }, 401);
+    const widgetKey = await decryptJson(env, account.widget_key_enc);
+    const state = await listener(env, account.account_id).fetch('https://listener.internal/status', {
+      headers: { 'x-sumerki-internal': env.INTERNAL_SECRET || '', 'x-account-id': account.account_id }
+    });
+    const listenerStatus = await state.json().catch(() => ({}));
+    const donations = await env.DB.prepare(
+      'SELECT donation_id AS id,username,amount,currency,message,created_at,counted FROM donations ' +
+      'WHERE account_id=? ORDER BY created_at DESC LIMIT 20'
+    ).bind(account.account_id).all();
+    return json({
+      ok: true,
+      username: account.username,
+      connected: Boolean(account.payload_enc),
+      listener: listenerStatus,
+      settings: {
+        current_amount: Number(account.current_amount),
+        goal_amount: Number(account.goal_amount),
+        currency: String(account.currency || 'RUB')
+      },
+      widget_url: widgetUrl(env, widgetKey),
+      donations: donations.results || []
+    });
+  }
+
+  if (path === '/api/settings' && request.method === 'POST') {
+    const account = await accountFromSession(request, env);
+    if (!account) return json({ ok: false, error: 'Сессия завершилась. Подключи DonationAlerts заново.' }, 401);
+    const amounts = validateAmounts(await readJson(request));
+    if (amounts.error) return json({ ok: false, error: amounts.error }, 400);
+    await env.DB.prepare(
+      'UPDATE accounts SET current_amount=?,goal_amount=?,currency=?,updated_at=? WHERE account_id=?'
+    ).bind(amounts.current, amounts.goal, amounts.currency, new Date().toISOString(), account.account_id).run();
+    await listenerCommand(env, account.account_id, '/broadcast-state');
+    return json({ ok: true, settings: amounts });
+  }
+
+  if (path === '/api/widget/rotate' && request.method === 'POST') {
+    const account = await accountFromSession(request, env);
+    if (!account) return json({ ok: false, error: 'Сессия завершилась.' }, 401);
+    const widgetKey = randomHex(32);
+    const hash = await sha256Hex(widgetKey);
+    const encrypted = await encryptJson(env, widgetKey);
+    await env.DB.prepare(
+      'UPDATE accounts SET widget_key_hash=?,widget_key_enc=?,updated_at=? WHERE account_id=?'
+    ).bind(hash, encrypted, new Date().toISOString(), account.account_id).run();
+    return json({ ok: true, widget_url: widgetUrl(env, widgetKey) });
+  }
+
+  if (path === '/api/admin/donations' && request.method === 'GET') {
+    const account = await accountFromSession(request, env);
+    if (!account) return json({ ok: false, error: 'Сессия завершилась.' }, 401);
+    const rows = await env.DB.prepare(
+      'SELECT donation_id AS id,username,amount,currency,message,created_at,counted FROM donations ' +
+      'WHERE account_id=? ORDER BY created_at DESC LIMIT 50'
+    ).bind(account.account_id).all();
+    return json({ ok: true, donations: rows.results || [] });
+  }
+
+  if (path === '/api/listener/restart' && request.method === 'POST') {
+    const account = await accountFromSession(request, env);
+    if (!account) return json({ ok: false, error: 'Сессия завершилась.' }, 401);
+    const response = await listenerCommand(env, account.account_id, '/start');
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) return json({ ok: false, error: result.error || 'Не удалось запустить приём донатов.' }, 502);
+    return json({ ok: true, listener: result });
+  }
+
+  if (path === '/api/disconnect' && request.method === 'POST') {
+    const account = await accountFromSession(request, env);
+    if (!account) return json({ ok: false, error: 'Сессия завершилась.' }, 401);
+    await env.DB.prepare(
+      'UPDATE accounts SET payload_enc=NULL,token_expires_at=0,updated_at=? WHERE account_id=?'
+    ).bind(new Date().toISOString(), account.account_id).run();
+    await listenerCommand(env, account.account_id, '/stop');
+    return json({ ok: true });
+  }
+
+  if (path === '/api/logout' && request.method === 'POST') {
+    const token = authToken(request);
+    if (token) {
+      const hash = await sha256Hex(token);
+      await env.DB.prepare('DELETE FROM sessions WHERE token_hash=?').bind(hash).run();
+    }
+    return json({ ok: true });
+  }
+
+  return json({ ok: false, error: 'Маршрут не найден.' }, 404);
 }
 
 export default {
   async fetch(request, env) {
-    const url = new URL(request.url);
-    const pathname = url.pathname;
-    if (request.method === "OPTIONS") {
-      const publicRead = pathname === "/api/state";
-      const headers = corsHeaders(request, env, publicRead);
-      if (!headers["Access-Control-Allow-Origin"]) return new Response(null, { status: 403 });
-      return new Response(null, { status: 204, headers });
+    try {
+      const path = new URL(request.url).pathname;
+      if (request.method === 'OPTIONS') {
+        if (!originAllowed(request, env)) return json({ ok: false, error: 'Origin не разрешён.' }, 403);
+        return new Response(null, { status: 204, headers: corsHeaders(request, env) });
+      }
+      if (path === '/oauth/callback') return await api(request, env);
+      if (!originAllowed(request, env)) return json({ ok: false, error: 'Origin не разрешён.' }, 403);
+
+      if (path === '/live') {
+        if (request.headers.get('Upgrade') !== 'websocket') {
+          return withCors(json({ ok: false, error: 'Для live-канала нужен WebSocket.' }, 426), request, env);
+        }
+        const url = new URL(request.url);
+        const account = await accountFromWidgetKey(url.searchParams.get('key') || '', env);
+        if (!account) return new Response('Invalid widget key', { status: 404 });
+        return listener(env, account.account_id).fetch(request, {
+          headers: {
+            'x-sumerki-internal': env.INTERNAL_SECRET || '',
+            'x-account-id': account.account_id
+          }
+        });
+      }
+
+      return withCors(await api(request, env), request, env);
+    } catch (error) {
+      console.error('Worker request failed:', error && error.message || error);
+      return withCors(json({ ok: false, error: 'Внутренняя ошибка Worker. Проверь Worker Logs.' }, 500), request, env);
     }
-    if (pathname === "/health" && request.method === "GET") {
-      return withCors(json({ ok: true, service: "Sumerki DonationAlerts Worker", version: "0.1.0" }), request, env);
-    }
-    if (pathname === "/oauth/callback" && request.method === "GET") return await oauthCallback(request, env);
-    if (pathname === "/api/state" && request.method === "GET") return withCors(await publicState(env), request, env, true);
-    if (pathname.startsWith("/admin/")) {
-      return withCors(await handleAdmin(request, env, pathname), request, env);
-    }
-    return withCors(json({ ok: false, error: "Not found" }, 404), request, env);
-  },
+  }
 };
 
-export class DonationAlertsStream {
+export class DonationAlertsListener extends DurableObject {
   constructor(ctx, env) {
+    super(ctx, env);
     this.ctx = ctx;
     this.env = env;
-    this.socket = null;
-    this.waiters = [];
-    this.connecting = false;
+    this.daSocket = null;
+    this.connectPromise = null;
+    this.clientId = null;
+    this.subscribePending = false;
+    this.retryCount = 0;
+    this.messageQueue = Promise.resolve();
+    this.accountId = '';
   }
 
   async fetch(request) {
-    const path = new URL(request.url).pathname;
-    if (path === "/start" && request.method === "POST") {
-      await this.ctx.storage.put("enabled", true);
-      try {
-        await this.connect();
-        return json({ ok: true, state: "connected" });
-      } catch (error) {
-        await this.setError(error);
-        await this.scheduleReconnect(30000);
-        return json({ ok: false, state: "error", error: String(error.message || error).slice(0, 250) }, 502);
-      }
+    const url = new URL(request.url);
+    if (url.pathname === '/live') {
+      if (request.headers.get('Upgrade') !== 'websocket') return new Response('Expected WebSocket', { status: 426 });
+      if (request.headers.get('x-sumerki-internal') !== this.env.INTERNAL_SECRET) return new Response('Forbidden', { status: 403 });
+      this.accountId = request.headers.get('x-account-id') || this.accountId;
+      if (!this.accountId) return new Response('Missing account', { status: 400 });
+      const pair = new WebSocketPair();
+      const client = pair[0];
+      const server = pair[1];
+      this.ctx.acceptWebSocket(server, ['viewers']);
+      server.serializeAttachment({ role: 'viewer', connectedAt: Date.now() });
+      await this.sendCurrentState(server);
+      return new Response(null, { status: 101, webSocket: client });
     }
-    if (path === "/stop" && request.method === "POST") {
-      await this.ctx.storage.put("enabled", false);
+
+    if (request.headers.get('x-sumerki-internal') !== this.env.INTERNAL_SECRET) {
+      return new Response('Forbidden', { status: 403 });
+    }
+    this.accountId = request.headers.get('x-account-id') || this.accountId;
+    if (!this.accountId) return new Response('Missing account', { status: 400 });
+
+    if (url.pathname === '/start') {
+      await this.ctx.storage.put('listener_enabled', true);
+      await this.ctx.storage.put('account_id', this.accountId);
+      await this.ctx.storage.put('listener_state', 'connecting');
+      await this.ctx.storage.delete('last_error');
+      await this.connectDonationAlerts(false);
+      const listenerState = await this.ctx.storage.get('listener_state');
+      const lastError = await this.ctx.storage.get('last_error');
+      return Response.json({
+        ok: listenerState !== 'error',
+        state: listenerState || 'connecting',
+        last_error: lastError || ''
+      });
+    }
+    if (url.pathname === '/stop') {
+      await this.ctx.storage.put('listener_enabled', false);
       await this.ctx.storage.deleteAlarm();
-      if (this.socket && this.socket.readyState < WebSocket.CLOSING) {
-        try { this.socket.close(1000, "Stream stopped"); } catch {}
+      this.closeDonationSocket();
+      await this.ctx.storage.put('listener_state', 'stopped');
+      return Response.json({ ok: true });
+    }
+    if (url.pathname === '/broadcast-state') {
+      await this.broadcastState();
+      return Response.json({ ok: true });
+    }
+    if (url.pathname === '/status') {
+      const listenerState = await this.ctx.storage.get('listener_state');
+      const lastError = await this.ctx.storage.get('last_error');
+      const lastConnectedAt = await this.ctx.storage.get('last_connected_at');
+      const lastMessageAt = await this.ctx.storage.get('last_message_at');
+      const lastDonationAt = await this.ctx.storage.get('last_donation_at');
+      const lastDonationDiagnostic = await this.ctx.storage.get('last_donation_diagnostic');
+      const duplicateDonationCount = Number(await this.ctx.storage.get('duplicate_donation_count') || 0);
+      const lastFrameKind = await this.ctx.storage.get('last_frame_kind');
+      const lastFrameKeys = await this.ctx.storage.get('last_frame_keys');
+      const lastPublicationAt = await this.ctx.storage.get('last_publication_at');
+      const lastPublicationChannel = await this.ctx.storage.get('last_publication_channel');
+      const lastPayloadKind = await this.ctx.storage.get('last_payload_kind');
+      const lastPayloadKeys = await this.ctx.storage.get('last_payload_keys');
+      const lastParserResult = await this.ctx.storage.get('last_parser_result');
+      const subscribeStage = await this.ctx.storage.get('subscribe_stage');
+      const subscribeStartedAt = await this.ctx.storage.get('subscribe_started_at');
+      const subscribeCommandSentAt = await this.ctx.storage.get('subscribe_command_sent_at');
+      const subscribeResponseKeys = await this.ctx.storage.get('subscribe_response_keys');
+      const subscribeChannelsCount = await this.ctx.storage.get('subscribe_channels_count');
+      return Response.json({
+        state: listenerState || 'not-started',
+        last_error: lastError || '',
+        last_connected_at: lastConnectedAt || '',
+        last_message_at: lastMessageAt || '',
+        last_donation_at: lastDonationAt || '',
+        last_donation_diagnostic: lastDonationDiagnostic || null,
+        duplicate_donation_count: duplicateDonationCount,
+        last_frame_kind: lastFrameKind || '',
+        last_frame_keys: lastFrameKeys || '',
+        last_publication_at: lastPublicationAt || '',
+        last_publication_channel: lastPublicationChannel || '',
+        last_payload_kind: lastPayloadKind || '',
+        last_payload_keys: lastPayloadKeys || '',
+        last_parser_result: lastParserResult || '',
+        subscribe_stage: subscribeStage || '',
+        subscribe_started_at: subscribeStartedAt || '',
+        subscribe_command_sent_at: subscribeCommandSentAt || '',
+        subscribe_response_keys: subscribeResponseKeys || '',
+        subscribe_channels_count: subscribeChannelsCount == null ? null : subscribeChannelsCount
+      });
+    }
+    return new Response('Not found', { status: 404 });
+  }
+
+  async sendCurrentState(socket) {
+    const accountId = this.accountId || await this.ctx.storage.get('account_id');
+    const account = await this.env.DB.prepare(
+      'SELECT current_amount,goal_amount,currency FROM accounts WHERE account_id=?'
+    ).bind(accountId).first();
+    socket.send(JSON.stringify({
+      type: 'state',
+      state: {
+        current_amount: Number(account && account.current_amount || 0),
+        goal_amount: Number(account && account.goal_amount || 10000),
+        currency: String(account && account.currency || 'RUB')
       }
-      this.socket = null;
-      await this.updateStatus("not_connected", null);
-      return json({ ok: true, state: "stopped" });
-    }
-    if (path === "/status" && request.method === "GET") {
-      const row = await this.env.DB.prepare("SELECT connection_state, last_error FROM integration_status WHERE id = 1").first();
-      return json({ ok: true, state: row?.connection_state || "not_connected", error: row?.last_error || null });
-    }
-    return json({ ok: false, error: "Not found" }, 404);
-  }
-
-  async connect() {
-    if (this.connecting) return;
-    this.connecting = true;
-    try {
-      await this.connectInternal();
-    } finally {
-      this.connecting = false;
-    }
-  }
-
-  async connectInternal() {
-    if (!(await this.ctx.storage.get("enabled"))) return;
-    if (this.socket && this.socket.readyState < WebSocket.CLOSING) {
-      try { this.socket.close(1000, "Refreshing Centrifugo session"); } catch {}
-    }
-    this.socket = null;
-
-    const credentials = await getValidCredentials(this.env);
-    const profile = await fetchProfile(credentials.accessToken);
-    const channel = "$alerts:donation_" + credentials.row.streamer_user_id;
-    const socket = new WebSocket(CENTRIFUGO_URL);
-    this.socket = socket;
-    socket.addEventListener("message", (event) => {
-      this.handleSocketMessage(event.data).catch((error) => this.setError(error));
-    });
-    socket.addEventListener("close", () => {
-      if (this.socket === socket) this.socket = null;
-      this.scheduleReconnect(10000);
-    });
-    socket.addEventListener("error", () => {
-      this.scheduleReconnect(10000);
-    });
-
-    await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error("Centrifugo WebSocket connection timed out")), 15000);
-      socket.addEventListener("open", () => { clearTimeout(timer); resolve(); }, { once: true });
-      socket.addEventListener("error", () => { clearTimeout(timer); reject(new Error("Centrifugo WebSocket connection failed")); }, { once: true });
-    });
-
-    socket.send(JSON.stringify({ params: { token: profile.socket_connection_token }, id: 1 }));
-    const hello = await this.waitForMessage((message) => message.id === 1 && message.result?.client);
-    const clientId = hello.result.client;
-
-    const subscribeResponse = await fetch(API_BASE + "/centrifuge/subscribe", {
-      method: "POST",
-      headers: {
-        Authorization: "Bearer " + credentials.accessToken,
-        "content-type": "application/json",
-        accept: "application/json",
-      },
-      body: JSON.stringify({ channels: [channel], client: clientId }),
-    });
-    const subscription = await subscribeResponse.json().catch(() => ({}));
-    if (!subscribeResponse.ok) throw new Error("DonationAlerts channel subscription failed (HTTP " + subscribeResponse.status + ")");
-    const channelInfo = subscription.channels?.find((item) => item.channel === channel);
-    if (!channelInfo?.token) throw new Error("DonationAlerts did not return a channel token");
-
-    socket.send(JSON.stringify({ params: { channel, token: channelInfo.token }, method: 1, id: 2 }));
-    await this.waitForMessage((message) => message.result?.type === 1 && message.result?.channel === channel);
-    await this.updateStatus("connected", null);
-    await this.ctx.storage.setAlarm(Date.now() + 5 * 60 * 1000);
-  }
-
-  waitForMessage(predicate, timeoutMs = 15000) {
-    return new Promise((resolve, reject) => {
-      const waiter = { predicate, resolve, reject, timer: null };
-      waiter.timer = setTimeout(() => {
-        this.waiters = this.waiters.filter((item) => item !== waiter);
-        reject(new Error("Timed out waiting for Centrifugo confirmation"));
-      }, timeoutMs);
-      this.waiters.push(waiter);
-    });
-  }
-
-  async handleSocketMessage(raw) {
-    const text = typeof raw === "string" ? raw : new TextDecoder().decode(raw);
-    const frames = text.split(/\\r?\\n/).map((part) => part.trim()).filter(Boolean);
-    for (const frame of frames) {
-      let message;
-      try { message = JSON.parse(frame); } catch { continue; }
-
-      // Centrifugo 2.x uses an empty JSON object as a protocol ping.
-      // Reply with an empty command (pong) to keep the subscription alive.
-      if (message && Object.keys(message).length === 0) {
-        if (this.socket && this.socket.readyState === WebSocket.OPEN) this.socket.send("{}");
-        continue;
-      }
-
-      for (const waiter of [...this.waiters]) {
-        let matched = false;
-        try { matched = waiter.predicate(message); } catch {}
-        if (matched) {
-          clearTimeout(waiter.timer);
-          this.waiters = this.waiters.filter((item) => item !== waiter);
-          waiter.resolve(message);
-        }
-      }
-
-      const payload = message.push?.pub?.data || message.push?.data || message.result?.data?.data || message.result?.data || message.data;
-      const donation = payload?.donation || payload?.resource || payload;
-      if (donation && donation.id !== undefined && donation.amount !== undefined && donation.currency) {
-        await this.storeDonation(donation);
-      } else if (message.push?.channel || message.result?.channel) {
-        await this.env.DB.prepare(
-          "UPDATE integration_status SET last_message_at = ?, updated_at = CURRENT_TIMESTAMP WHERE id = 1"
-        ).bind(Math.floor(Date.now() / 1000)).run();
-      }
-    }
-  }
-
-  async storeDonation(donation) {
-    const id = String(donation.id);
-    const currency = String(donation.currency).toUpperCase();
-    const settings = await this.env.DB.prepare("SELECT currency FROM app_settings WHERE id = 1").first();
-    const accepted = settings && currency === settings.currency ? 1 : 0;
-    const amountMinor = minorUnits(donation.amount);
-    const receivedAt = Math.floor(Date.now() / 1000);
-    const result = await this.env.DB.prepare(
-      "INSERT OR IGNORE INTO processed_donations " +
-      "(donation_id, amount_minor, currency, accepted, donor_name, source_created_at, received_at) " +
-      "VALUES (?, ?, ?, ?, ?, ?, ?)"
-    ).bind(
-      id,
-      amountMinor,
-      currency,
-      accepted,
-      String(donation.username || donation.name || "").slice(0, 120),
-      donation.created_at ? String(donation.created_at).slice(0, 64) : null,
-      receivedAt,
-    ).run();
-
-    if (Number(result.meta?.changes || 0) > 0) {
-      await this.env.DB.prepare(
-        "UPDATE integration_status SET last_message_at = ?, last_donation_at = ?, updated_at = CURRENT_TIMESTAMP WHERE id = 1"
-      ).bind(receivedAt, receivedAt).run();
-    }
-  }
-
-  async scheduleReconnect(delayMs) {
-    if (await this.ctx.storage.get("enabled")) {
-      await this.ctx.storage.setAlarm(Date.now() + delayMs);
-    }
+    }));
   }
 
   async alarm() {
-    if (await this.ctx.storage.get("enabled")) {
+    if (await this.ctx.storage.get('listener_enabled')) {
+      await this.connectDonationAlerts(false);
+    }
+  }
+
+  webSocketMessage(socket, message) {
+    if (typeof message === 'string' && message === 'ping') {
+      try { socket.send('pong'); } catch (_) {}
+    }
+  }
+  webSocketClose(socket, code, reason) {
+    try { socket.close(code, reason); } catch (_) {}
+  }
+
+  closeDonationSocket() {
+    if (this.daSocket) {
+      try { this.daSocket.close(1000, 'listener restart'); } catch (_) {}
+    }
+    this.daSocket = null;
+    this.clientId = null;
+    this.subscribePending = false;
+  }
+
+  async scheduleRetry() {
+    if (!(await this.ctx.storage.get('listener_enabled'))) return;
+    this.retryCount = Math.min(this.retryCount + 1, 8);
+    const delay = Math.min(60000, 2500 * Math.pow(1.7, this.retryCount));
+    await this.ctx.storage.put('listener_state', 'reconnecting');
+    await this.ctx.storage.setAlarm(Date.now() + delay);
+  }
+
+  async connectDonationAlerts(forceRefresh) {
+    if (this.connectPromise) return this.connectPromise;
+    this.connectPromise = this.openDonationAlerts(forceRefresh)
+      .catch(async error => {
+        const message = String(error && error.message || error);
+        await this.ctx.storage.put('listener_state', 'error');
+        await this.ctx.storage.put('last_error', message.slice(0, 300));
+        console.error('DonationAlerts listener:', message);
+        await this.scheduleRetry();
+      })
+      .finally(() => { this.connectPromise = null; });
+    return this.connectPromise;
+  }
+
+  async openDonationAlerts(forceRefresh) {
+    const accountId = this.accountId || await this.ctx.storage.get('account_id');
+    if (!(await this.ctx.storage.get('listener_enabled'))) return;
+    if (!accountId) throw new Error('Не найден ID аккаунта стримера.');
+    this.accountId = accountId;
+    this.closeDonationSocket();
+    await this.ctx.storage.put('listener_state', 'connecting');
+    await this.ctx.storage.delete('last_error');
+
+    let saved = await readAccountTokens(accountId, this.env);
+    if (!saved || !saved.refresh_token) throw new Error('Нет Refresh Token. Стримеру нужно заново подключить DonationAlerts.');
+    if (forceRefresh || Number(saved.expires_at || 0) < Date.now() + 180000) {
+      const refreshed = await daFetch(DA_OAUTH + '/token', {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
+        body: new URLSearchParams({
+          grant_type: 'refresh_token',
+          refresh_token: saved.refresh_token,
+          client_id: this.env.DA_CLIENT_ID,
+          client_secret: this.env.DA_CLIENT_SECRET,
+          scope: OAUTH_SCOPES
+        })
+      });
+      saved.access_token = refreshed.access_token;
+      if (refreshed.refresh_token) saved.refresh_token = refreshed.refresh_token;
+      saved.expires_at = Date.now() + Number(refreshed.expires_in || 3600) * 1000;
+      await writeAccountTokens(accountId, saved, this.env);
+    }
+
+    const profileResponse = await daFetch(DA_API + '/user/oauth', {
+      headers: { Authorization: 'Bearer ' + saved.access_token, Accept: 'application/json' }
+    });
+    const profile = profileResponse.data || {};
+    if (!profile.id || !profile.socket_connection_token) throw new Error('DonationAlerts не вернул socket_connection_token.');
+
+    const socket = new WebSocket(DA_WS);
+    this.daSocket = socket;
+    this.clientId = null;
+    this.subscribePending = false;
+
+    socket.addEventListener('open', () => {
       try {
-        await this.connect();
-      } catch (error) {
-        await this.setError(error);
-        await this.scheduleReconnect(30000);
+        socket.send(JSON.stringify({ params: { token: profile.socket_connection_token }, id: 1 }));
+        this.ctx.storage.put('listener_state', 'connecting').catch(() => {});
+        this.ctx.storage.setAlarm(Date.now() + 12 * 60 * 1000).catch(() => {});
+      } catch (_) {
+        this.scheduleRetry().catch(() => {});
+      }
+    });
+
+    socket.addEventListener('message', event => {
+      this.messageQueue = this.messageQueue.then(() => this.handleCentrifugoMessage(event.data))
+        .catch(async error => {
+          const message = String(error && error.message || error).slice(0, 300);
+          await this.ctx.storage.put('last_error', message);
+          await this.ctx.storage.put('listener_state', 'error');
+          await this.ctx.storage.put('subscribe_stage', 'message-handler-failed');
+          this.closeDonationSocket();
+          await this.scheduleRetry();
+        });
+    });
+    socket.addEventListener('error', () => {
+      this.ctx.storage.put('last_error', 'WebSocket DonationAlerts: ошибка соединения.').catch(() => {});
+    });
+    socket.addEventListener('close', () => {
+      if (this.daSocket !== socket) return;
+      this.daSocket = null;
+      this.clientId = null;
+      this.scheduleRetry().catch(() => {});
+    });
+  }
+
+  async handleCentrifugoMessage(raw) {
+    const messages = String(raw || '').split(/\r?\n/).filter(Boolean);
+    for (const chunk of messages) {
+      let message;
+      try { message = JSON.parse(chunk); } catch (_) {
+        await this.ctx.storage.put('last_frame_kind', 'invalid-json');
+        continue;
+      }
+
+      if (message && message.error) {
+        const protocolError = 'Centrifugo подписка: ' +
+          String(message.error.message || 'ошибка') +
+          (message.error.code != null ? ' (код ' + String(message.error.code) + ')' : '');
+        await this.ctx.storage.put('last_frame_kind', 'subscription-error');
+        await this.ctx.storage.put('subscribe_stage', 'centrifugo-rejected-command');
+        await this.ctx.storage.put('last_error', protocolError.slice(0, 300));
+        await this.ctx.storage.put('listener_state', 'error');
+        this.broadcast({ type: 'status', state: 'error', message: protocolError });
+        continue;
+      }
+
+      const now = new Date().toISOString();
+      await this.ctx.storage.put('last_message_at', now);
+      await this.ctx.storage.put('last_frame_keys', Object.keys(message || {}).slice(0, 12).join(','));
+
+      if (message && message.result && message.result.client && !this.subscribePending) {
+        this.clientId = String(message.result.client);
+        this.subscribePending = true;
+        await this.ctx.storage.put('last_frame_kind', 'connection-ack');
+        await this.subscribeToDonations();
+        continue;
+      }
+
+      const ackChannel = String(message && message.result && message.result.channel || '');
+      if (
+        message && message.result &&
+        (message.id === 2 || (message.result.type === 1 && ackChannel.startsWith('$alerts:donation_')))
+      ) {
+        this.retryCount = 0;
+        await this.ctx.storage.put('listener_state', 'connected');
+        await this.ctx.storage.put('last_connected_at', now);
+        await this.ctx.storage.delete('last_error');
+        this.broadcast({ type: 'status', state: 'connected', message: 'DonationAlerts подключён.' });
+        await this.ctx.storage.put('last_frame_kind', 'subscription-ack');
+        if (message.result.type === 1 && message.result.data && message.result.data.info) continue;
+      }
+
+      const publicationInfo = extractDonationPublication(message);
+      if (publicationInfo) {
+        await this.ctx.storage.put('last_publication_at', now);
+        await this.ctx.storage.put('last_publication_channel', publicationInfo.channel.slice(0, 160));
+        await this.ctx.storage.put('last_frame_kind', 'publication');
+
+        const payload = publicationInfo.payload;
+        if (typeof payload === 'string') {
+          await this.ctx.storage.put('last_payload_kind', 'string');
+        } else if (payload && typeof payload === 'object') {
+          await this.ctx.storage.put('last_payload_kind', 'object');
+          await this.ctx.storage.put('last_payload_keys', Object.keys(payload).slice(0, 20).join(','));
+        } else {
+          await this.ctx.storage.put('last_payload_kind', typeof payload);
+          await this.ctx.storage.put('last_payload_keys', '');
+        }
+
+        const donation = this.extractDonation(payload);
+        await this.ctx.storage.put('last_parser_result', donation ? 'donation-found' : 'no-donation-object');
+        if (donation) {
+          await this.recordDonation(donation);
+        } else {
+          const fallback = this.extractDonation(message);
+          if (fallback) {
+            await this.ctx.storage.put('last_parser_result', 'donation-found-in-envelope');
+            await this.recordDonation(fallback);
+          }
+        }
+      } else if (message === null) {
+        await this.ctx.storage.put('last_frame_kind', 'null-frame');
+      } else if (message && Object.keys(message).length === 0) {
+        await this.ctx.storage.put('last_frame_kind', 'heartbeat');
+      } else {
+        await this.ctx.storage.put('last_frame_kind', 'service-message');
+      }
+
+      if (message && (
+        message.disconnect ||
+        message.refresh ||
+        (message.push && (message.push.disconnect || message.push.refresh))
+      )) {
+        this.closeDonationSocket();
+        await this.scheduleRetry();
       }
     }
   }
 
-  async updateStatus(state, error) {
-    await this.env.DB.prepare(
-      "UPDATE integration_status SET connection_state = ?, last_error = ?, updated_at = CURRENT_TIMESTAMP WHERE id = 1"
-    ).bind(state, error ? String(error).slice(0, 300) : null).run();
+  extractDonation(value) {
+    const queue = [{ value, depth: 0 }];
+    const visited = new Set();
+    while (queue.length) {
+      const entry = queue.shift();
+      let item = entry && entry.value;
+      if (typeof item === 'string') {
+        const trimmed = item.trim();
+        if (!trimmed || (!trimmed.startsWith('{') && !trimmed.startsWith('['))) continue;
+        try { item = JSON.parse(trimmed); } catch (_) { continue; }
+      }
+      if (!item || typeof item !== 'object' || visited.has(item) || entry.depth > 10) continue;
+      visited.add(item);
+
+      if (
+        item.id != null &&
+        item.amount != null &&
+        item.currency != null &&
+        Number.isFinite(Number(item.amount))
+      ) {
+        return item;
+      }
+
+      if (Array.isArray(item)) {
+        for (const child of item) {
+          if (child && (typeof child === 'object' || typeof child === 'string')) {
+            queue.push({ value: child, depth: entry.depth + 1 });
+          }
+        }
+      } else {
+        for (const child of Object.values(item)) {
+          if (child && (typeof child === 'object' || typeof child === 'string')) {
+            queue.push({ value: child, depth: entry.depth + 1 });
+          }
+        }
+      }
+    }
+    return null;
   }
 
-  async setError(error) {
-    await this.updateStatus("error", error?.message || error);
+  async subscribeToDonations() {
+    const accountId = this.accountId || await this.ctx.storage.get('account_id');
+    const saved = await readAccountTokens(accountId, this.env);
+    if (!saved || !saved.access_token || !saved.user_id || !this.clientId) {
+      throw new Error('Не хватает данных для подписки Centrifugo.');
+    }
+
+    const channel = '$alerts:donation_' + saved.user_id;
+    await this.ctx.storage.put('subscribe_stage', 'requesting-token');
+    await this.ctx.storage.put('subscribe_started_at', new Date().toISOString());
+    await this.ctx.storage.put('subscribe_channel', channel);
+    await this.ctx.storage.put('listener_state', 'requesting-subscription-token');
+    await this.ctx.storage.delete('last_error');
+
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 15000);
+    let response;
+    try {
+      response = await daFetch(DA_API + '/centrifuge/subscribe', {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer ' + saved.access_token,
+          'content-type': 'application/json',
+          Accept: 'application/json'
+        },
+        body: JSON.stringify({ channels: [channel], client: this.clientId }),
+        signal: controller.signal
+      });
+    } catch (error) {
+      const message = error && error.name === 'AbortError'
+        ? 'Тайм-аут DonationAlerts при выдаче токена подписки (15 секунд).'
+        : String(error && error.message || error);
+      await this.ctx.storage.put('subscribe_stage', 'token-request-failed');
+      await this.ctx.storage.put('last_error', message.slice(0, 300));
+      await this.ctx.storage.put('listener_state', 'error');
+      throw new Error(message);
+    } finally {
+      clearTimeout(timeout);
+    }
+
+    const channels = response.channels || (response.data && response.data.channels) || [];
+    await this.ctx.storage.put('subscribe_response_keys', Object.keys(response || {}).join(',').slice(0, 200));
+    await this.ctx.storage.put('subscribe_channels_count', Array.isArray(channels) ? channels.length : -1);
+    const subscription = Array.isArray(channels)
+      ? channels.find(item => item && item.channel === channel && item.token)
+      : null;
+    if (!subscription) {
+      const returned = Array.isArray(channels)
+        ? channels.map(item => String(item && item.channel || '')).join(',')
+        : 'channels-not-array';
+      const message = 'DonationAlerts не вернул токен для нужного канала. Ключи ответа: ' +
+        Object.keys(response || {}).join(',') + '; каналы: ' + returned.slice(0, 160);
+      await this.ctx.storage.put('subscribe_stage', 'token-not-found');
+      await this.ctx.storage.put('last_error', message.slice(0, 300));
+      await this.ctx.storage.put('listener_state', 'error');
+      throw new Error(message);
+    }
+
+    await this.ctx.storage.put('subscribe_stage', 'token-received');
+    this.daSocket.send(JSON.stringify({
+      params: { channel, token: subscription.token },
+      method: 1,
+      id: 2
+    }));
+    await this.ctx.storage.put('subscribe_stage', 'command-sent');
+    await this.ctx.storage.put('subscribe_command_sent_at', new Date().toISOString());
+    await this.ctx.storage.put('listener_state', 'subscribing');
+  }
+
+  async recordDonation(item) {
+    const accountId = this.accountId || await this.ctx.storage.get('account_id');
+    const id = String(item.id == null ? '' : item.id).trim();
+    const amount = Number(item.amount);
+    const currency = String(item.currency || '').toUpperCase();
+    const username = String(item.username || item.name || 'Аноним').slice(0, 80);
+    const message = String(item.message || '').slice(0, 500);
+    const diagnostic = {
+      at: new Date().toISOString(),
+      donation_id: id.slice(0, 100),
+      amount: Number.isFinite(amount) ? amount : null,
+      currency,
+      stage: 'received'
+    };
+    await this.ctx.storage.put('last_donation_diagnostic', diagnostic);
+    if (!accountId || !id || id.length > 100 || !Number.isFinite(amount) || amount <= 0 || amount > 1e9 || !currency) {
+      diagnostic.stage = 'invalid-donation-data';
+      await this.ctx.storage.put('last_donation_diagnostic', diagnostic);
+      return;
+    }
+
+    const account = await this.env.DB.prepare('SELECT currency,current_amount FROM accounts WHERE account_id=?')
+      .bind(accountId).first();
+    diagnostic.balance_before = Number(account && account.current_amount);
+    const counted = currency === String(account && account.currency || 'RUB') ? 1 : 0;
+    diagnostic.counted = Boolean(counted);
+    const createdAt = String(item.created_at || new Date().toISOString());
+    const inserted = await this.env.DB.prepare(
+      'INSERT OR IGNORE INTO donations (account_id,donation_id,username,amount,currency,message,created_at,counted) VALUES (?,?,?,?,?,?,?,?)'
+    ).bind(accountId, id, username, amount, currency, message, createdAt, counted).run();
+
+    diagnostic.insert_changes = Number(inserted && inserted.meta && inserted.meta.changes || 0);
+    if (!diagnostic.insert_changes) {
+      const existingDonation = await this.env.DB.prepare(
+        'SELECT donation_id,amount,currency,counted,created_at FROM donations WHERE account_id=? AND donation_id=?'
+      ).bind(accountId, id).first();
+      if (existingDonation) {
+        diagnostic.stage = 'duplicate-detected';
+        diagnostic.duplicate = true;
+        diagnostic.duplicate_reason = 'donation-id-already-recorded';
+        diagnostic.existing_amount = Number(existingDonation.amount);
+        diagnostic.existing_currency = String(existingDonation.currency || '');
+        diagnostic.existing_counted = Boolean(Number(existingDonation.counted));
+        const duplicateCount = Number(await this.ctx.storage.get('duplicate_donation_count') || 0) + 1;
+        await this.ctx.storage.put('duplicate_donation_count', duplicateCount);
+      } else {
+        diagnostic.stage = 'insert-not-applied';
+        diagnostic.duplicate = false;
+        diagnostic.duplicate_reason = 'insert-ignored-without-existing-row';
+      }
+      await this.ctx.storage.put('last_donation_diagnostic', diagnostic);
+      return;
+    }
+    if (!counted) {
+      diagnostic.stage = 'currency-mismatch';
+      await this.ctx.storage.put('last_donation_diagnostic', diagnostic);
+      this.broadcast({
+        type: 'status',
+        state: 'currency-mismatch',
+        message: 'Донат пропущен: валюта ' + currency + ', в сборе выбрана ' + String(account && account.currency || 'RUB') + '.'
+      });
+      return;
+    }
+
+    diagnostic.stage = 'balance-update-started';
+    await this.ctx.storage.put('last_donation_diagnostic', diagnostic);
+    const updateResult = await this.env.DB.prepare('UPDATE accounts SET current_amount=current_amount+?,updated_at=? WHERE account_id=?')
+      .bind(amount, new Date().toISOString(), accountId).run();
+    diagnostic.update_changes = Number(updateResult && updateResult.meta && updateResult.meta.changes || 0);
+    const updated = await this.env.DB.prepare(
+      'SELECT current_amount,goal_amount,currency FROM accounts WHERE account_id=?'
+    ).bind(accountId).first();
+    diagnostic.balance_after = Number(updated && updated.current_amount);
+    diagnostic.stage = diagnostic.update_changes > 0 ? 'balance-updated' : 'balance-update-no-row';
+    await this.ctx.storage.put('last_donation_diagnostic', diagnostic);
+
+    this.broadcast({
+      type: 'donation',
+      id,
+      username,
+      amount,
+      currency,
+      message,
+      current_amount: Number(updated.current_amount),
+      goal_amount: Number(updated.goal_amount)
+    });
+    await this.ctx.storage.put('last_donation_at', new Date().toISOString());
+  }
+
+  broadcast(data) {
+    const frame = JSON.stringify(data);
+    for (const socket of this.ctx.getWebSockets('viewers')) {
+      try { socket.send(frame); } catch (_) { try { socket.close(1011, 'send failed'); } catch (_) {} }
+    }
+  }
+
+  async broadcastState() {
+    const accountId = this.accountId || await this.ctx.storage.get('account_id');
+    const account = await this.env.DB.prepare(
+      'SELECT current_amount,goal_amount,currency FROM accounts WHERE account_id=?'
+    ).bind(accountId).first();
+    this.broadcast({
+      type: 'state',
+      state: {
+        current_amount: Number(account && account.current_amount || 0),
+        goal_amount: Number(account && account.goal_amount || 10000),
+        currency: String(account && account.currency || 'RUB')
+      }
+    });
   }
 }
