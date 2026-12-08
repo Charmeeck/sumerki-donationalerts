@@ -497,28 +497,38 @@ export class DonationAlertsStream {
   }
 
   async handleSocketMessage(raw) {
-    let message;
-    try { message = JSON.parse(typeof raw === "string" ? raw : new TextDecoder().decode(raw)); }
-    catch { return; }
+    const text = typeof raw === "string" ? raw : new TextDecoder().decode(raw);
+    const frames = text.split(/\\r?\\n/).map((part) => part.trim()).filter(Boolean);
+    for (const frame of frames) {
+      let message;
+      try { message = JSON.parse(frame); } catch { continue; }
 
-    for (const waiter of [...this.waiters]) {
-      let matched = false;
-      try { matched = waiter.predicate(message); } catch {}
-      if (matched) {
-        clearTimeout(waiter.timer);
-        this.waiters = this.waiters.filter((item) => item !== waiter);
-        waiter.resolve(message);
+      // Centrifugo 2.x uses an empty JSON object as a protocol ping.
+      // Reply with an empty command (pong) to keep the subscription alive.
+      if (message && Object.keys(message).length === 0) {
+        if (this.socket && this.socket.readyState === WebSocket.OPEN) this.socket.send("{}");
+        continue;
       }
-    }
 
-    const payload = message.push?.pub?.data || message.push?.data || message.result?.data?.data || message.result?.data || message.data;
-    const donation = payload?.donation || payload?.resource || payload;
-    if (donation && donation.id !== undefined && donation.amount !== undefined && donation.currency) {
-      await this.storeDonation(donation);
-    } else if (message.push?.channel || message.result?.channel) {
-      await this.env.DB.prepare(
-        "UPDATE integration_status SET last_message_at = ?, updated_at = CURRENT_TIMESTAMP WHERE id = 1"
-      ).bind(Math.floor(Date.now() / 1000)).run();
+      for (const waiter of [...this.waiters]) {
+        let matched = false;
+        try { matched = waiter.predicate(message); } catch {}
+        if (matched) {
+          clearTimeout(waiter.timer);
+          this.waiters = this.waiters.filter((item) => item !== waiter);
+          waiter.resolve(message);
+        }
+      }
+
+      const payload = message.push?.pub?.data || message.push?.data || message.result?.data?.data || message.result?.data || message.data;
+      const donation = payload?.donation || payload?.resource || payload;
+      if (donation && donation.id !== undefined && donation.amount !== undefined && donation.currency) {
+        await this.storeDonation(donation);
+      } else if (message.push?.channel || message.result?.channel) {
+        await this.env.DB.prepare(
+          "UPDATE integration_status SET last_message_at = ?, updated_at = CURRENT_TIMESTAMP WHERE id = 1"
+        ).bind(Math.floor(Date.now() / 1000)).run();
+      }
     }
   }
 
