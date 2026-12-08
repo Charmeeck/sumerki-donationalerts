@@ -1,34 +1,40 @@
-# Sumerki — DonationAlerts OAuth
+# Сумерки — DonationAlerts для OBS
 
-Отдельная интеграция DonationAlerts для OBS-виджета «Сумерки».
+Отдельная серверная интеграция DonationAlerts для виджета «Сумерки».
 
-## Принципы проекта
+## Главное
 
-- Проект полностью независим от «Слёз» и «Крови».
-- Client Secret, access token и refresh token никогда не хранятся в GitHub Pages или клиентском JavaScript.
-- OAuth Authorization Code обрабатывается серверной частью Cloudflare Worker.
-- Данные подключения и защита от повторной обработки событий будут храниться в отдельной базе Cloudflare D1.
-- OBS-виджет остаётся отдельным интерфейсом; интеграция будет подключаться через HTTPS API Worker.
+- Отдельный GitHub-репозиторий, Cloudflare Worker и D1 для «Сумерек».
+- Серверная реализация использует уже применявшуюся основу из проекта «Слёзы», но ресурсы и секреты полностью отдельные.
+- OAuth-токены шифруются на сервере Cloudflare.
+- Донаты принимаются через Centrifugo/WebSocket в отдельном Durable Object.
+- Уникальные ID донатов предотвращают повторное начисление.
+- OBS не получает Client Secret и OAuth-токены.
 
-## Структура
+## Ссылки
 
-- `index.html` — публичная стартовая страница GitHub Pages.
-- `worker/` — серверная часть Cloudflare Worker (будет добавлена после проверки API и схемы хранения).
-- `docs/` — технические заметки и инструкции.
+- Панель подключения: https://charmeeck.github.io/sumerki-donationalerts/admin.html
+- Cloudflare Worker health: https://sumerki-donations.charmwizard.workers.dev/health
 
-## Статус
+## Ресурсы
 
-Подготовлена только безопасная статическая основа. OAuth ещё не настроен, реальные донаты пока не принимаются.
+- Worker: sumerki-donations
+- D1 database: sumerki-donations-db
+- D1 binding: DB
+- Durable Object binding: LISTENER
+- Durable Object class: DonationAlertsListener
 
-## OAuth scopes
+## Первоначальная настройка владельцем
 
-Для получения профиля и подписки на новые донаты планируются только:
+1. Подключить Cloudflare Worker Builds к этому репозиторию, корневая папка /worker.
+2. В Worker добавить Secrets: DA_CLIENT_ID, DA_CLIENT_SECRET, APP_ENCRYPTION_KEY, INTERNAL_SECRET.
+3. Создать отдельное OAuth-приложение DonationAlerts для «Сумерек» с callback:
+   https://sumerki-donations.charmwizard.workers.dev/oauth/callback
+4. Выдать только scopes oauth-user-show и oauth-donation-subscribe.
+5. После публикации открыть панель, авторизовать аккаунт и настроить суммы.
 
-- `oauth-user-show`
-- `oauth-donation-subscribe`
+В репозитории нет действительных секретов. Не добавляй сюда реальные Client Secret, Access Token, Refresh Token, пароль панели или ключ шифрования.
 
-См. официальную документацию DonationAlerts: https://www.donationalerts.com/apidoc#authorization__authorization_code
+## Состояние
 
-## Безопасность
-
-Не добавляйте секреты, токены, `.env` файлы или персональные данные в этот репозиторий. Секреты будут задаваться только в Cloudflare Worker Secrets.
+Код Worker, панель администратора, миграция D1 и автоматические проверки подготовлены. Полноценное подключение ещё требует публикации Worker с Durable Object binding и добавления четырёх Cloudflare Secrets, затем тестового доната.
