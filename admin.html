@@ -115,14 +115,14 @@ th{color:#9edfff}
   </section>
 
   <section class="card" id="obsCard" hidden>
-    <h2>3. Твоя ссылка для OBS</h2>
-    <p>Это персональная ссылка. Не публикуй её и не отправляй другим стримерам.</p>
+    <h2>3. Подключение локального виджета к OBS</h2>
+    <p>Сумерки остаются локальным файлом на компьютере. Скопируй параметр ниже и добавь его в конец file-URL виджета в OBS: .../index.html?key=...</p>
     <div id="obsUrl" class="url"></div>
     <div class="actions">
       <button id="copyUrlBtn">Скопировать ссылку</button>
       <button id="rotateUrlBtn" class="secondary">Создать новую ссылку</button>
     </div>
-    <p class="small">В OBS: Источник → Браузер → вставь ссылку. Размер: 1774 × 887. После смены ссылки обнови её в OBS.</p>
+    <p class="small">В OBS открой свойства Browser Source, отключи флажок «Локальный файл» и укажи полный путь к своему index.html в формате file:///C:/.../index.html, затем добавь скопированный параметр. Размер виджета оставь как в текущей сцене. После смены ключа обнови параметр в OBS.</p>
     <div id="urlStatus" class="status good"></div>
   </section>
 
@@ -423,7 +423,7 @@ th{color:#9edfff}
     if (!currentWidgetUrl) return;
     try {
       await navigator.clipboard.writeText(currentWidgetUrl);
-      show('urlStatus', 'Ссылка скопирована. Вставь её в OBS как Browser Source.', 'good');
+      show('urlStatus', 'Параметр ключа скопирован. Добавь его к file-URL локального index.html в OBS.', 'good');
     } catch (_) {
       show('urlStatus', 'Не удалось скопировать автоматически. Выдели ссылку и скопируй вручную.', 'bad');
     }
@@ -435,7 +435,7 @@ th{color:#9edfff}
       const result = await api('/api/widget/rotate', 'POST', {});
       currentWidgetUrl = result.widget_url;
       $('obsUrl').textContent = currentWidgetUrl;
-      show('urlStatus', 'Создана новая персональная ссылка. Обнови её в OBS.', 'good');
+      show('urlStatus', 'Создан новый ключ. Обнови параметр в file-URL виджета в OBS.', 'good');
     } catch (error) {
       show('urlStatus', error.message, 'bad');
     }
