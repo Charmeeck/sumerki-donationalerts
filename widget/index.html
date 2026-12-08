@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Сумерки — донат-бар v0.3.28</title>
+<title>Сумерки — донат-бар v0.3.29</title>
 <style>
   :root {
     --forest-opacity: .36;
@@ -470,6 +470,255 @@
   let stageEventQueue = [];
   let stageDelayTimer = null;
   let completionRequested = false;
+
+  // Core helpers restored for the hosted OAuth build.
+  const SETTINGS_STORAGE_KEY = 'sumerkiWidgetSettings_v1';
+  const AUDIO_DB_NAME = 'sumerki-stage-audio-v1';
+  const AUDIO_DB_STORE = 'clips';
+
+  function clampNumber(value, min, max, fallback) {
+    const n = Number(value);
+    return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : fallback;
+  }
+  function formatRubles(value) {
+    return new Intl.NumberFormat('ru-RU', {
+      maximumFractionDigits: 2
+    }).format(Number(value) || 0) + ' ₽';
+  }
+  function fillWidthForAmount(value) {
+    const track = $('meter-inner');
+    if (!track || !goal) return 0;
+    const width = track.clientWidth || track.getBoundingClientRect().width || 0;
+    const ratio = clampNumber(Number(value) / Number(goal), 0, 1, 0);
+    return Math.max(0, width * ratio);
+  }
+  function isGoalComplete(value = amount) {
+    return Number(value) >= Number(goal) - 0.000001;
+  }
+  function stageForAmount(value = amount) {
+    if (!Number.isFinite(Number(value)) || goal <= 0) return 0;
+    const percent = clampNumber(Number(value) / Number(goal) * 100, 0, 100, 0);
+    let stage = 0;
+    MARKER_LEFT_PERCENTS.forEach((threshold, index) => {
+      if (percent + 0.000001 >= threshold) stage = index + 1;
+    });
+    return stage;
+  }
+  function amountForStage(stage) {
+    const index = clampNumber(Math.round(Number(stage) || 0), 0, 7, 0);
+    return index === 0 ? 0 : goal * MARKER_LEFT_PERCENTS[index - 1] / 100;
+  }
+  function setForestOpacity(value) {
+    const v = clampNumber(value, 0, 100, 36);
+    forestInput.value = String(v);
+    $('forestOpacityOut').textContent = v + '%';
+    document.documentElement.style.setProperty('--forest-opacity', String(v / 100));
+  }
+  function setTransition(value) {
+    const v = clampNumber(value, 400, 2400, 1250);
+    currentTransitionMs = v;
+    transitionInput.value = String(v);
+    document.documentElement.style.setProperty('--fade-ms', v + 'ms');
+    $('transitionDurationOut').textContent = (v / 1000).toLocaleString('ru-RU', {
+      minimumFractionDigits: 2, maximumFractionDigits: 2
+    }).replace(/,?0+$/, '') + ' с';
+  }
+  function setCycleInterval(value) {
+    const v = clampNumber(value, 2000, 10000, 5000);
+    currentCycleMs = v;
+    cycleInput.value = String(v);
+    document.documentElement.style.setProperty('--cycle-ms', v + 'ms');
+    $('cycleIntervalOut').textContent = (v / 1000).toLocaleString('ru-RU', {
+      maximumFractionDigits: 1
+    }) + ' с';
+    if (cycleTimer && inCompletionCycle) startCycleTimer();
+  }
+  function setStageDelay(value) {
+    const v = clampNumber(value, 0, 120, 30);
+    stageDelaySeconds = v;
+    stageDelayInput.value = String(v);
+    $('stageDelayOut').textContent = v + ' с';
+    $('stageDelayHint').textContent = v === 0
+      ? 'После достижения контрольной точки сумма, кровь и фотография обновляются сразу.'
+      : 'После достижения точки сумма и кровь обновляются сразу; фотография и её звук появляются через ' + v + ' секунд.';
+    rescheduleStageQueue();
+  }
+  function setSoundEnabled(value) {
+    soundEnabled = Boolean(value);
+    soundEnabledInput.checked = soundEnabled;
+    if (!soundEnabled) stopPlayingAudio();
+  }
+  function setMuteCycleSounds(value) {
+    muteCycleSounds = Boolean(value);
+    muteCycleSoundsInput.checked = muteCycleSounds;
+  }
+  function setSoundVolume(value) {
+    soundVolume = clampNumber(value, 0, 100, 80);
+    soundVolumeInput.value = String(soundVolume);
+    $('soundVolumeOut').textContent = soundVolume + '%';
+    if (playingAudio) playingAudio.volume = soundVolume / 100;
+  }
+  function saveSettings() {
+    try {
+      localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify({
+        forestOpacity: Number(forestInput.value),
+        transitionDuration: Number(transitionInput.value),
+        cycleInterval: Number(cycleInput.value),
+        stageDelay: Number(stageDelayInput.value),
+        goal: Number(goal),
+        amount: Number(amount),
+        soundEnabled,
+        muteCycleSounds,
+        soundVolume
+      }));
+    } catch (error) {
+      console.warn('Sumerki settings could not be saved:', error);
+    }
+  }
+  function loadSettings() {
+    let saved = {};
+    try { saved = JSON.parse(localStorage.getItem(SETTINGS_STORAGE_KEY) || '{}') || {}; }
+    catch (_) { saved = {}; }
+    if (Number.isFinite(Number(saved.goal)) && Number(saved.goal) > 0) {
+      goal = Number(saved.goal);
+      goalInput.value = String(goal);
+      amountInput.max = String(goal);
+    }
+    setForestOpacity(saved.forestOpacity ?? forestInput.value);
+    setTransition(saved.transitionDuration ?? transitionInput.value);
+    setCycleInterval(saved.cycleInterval ?? cycleInput.value);
+    setStageDelay(saved.stageDelay ?? stageDelayInput.value);
+    setSoundEnabled(saved.soundEnabled ?? soundEnabledInput.checked);
+    setMuteCycleSounds(saved.muteCycleSounds ?? muteCycleSoundsInput.checked);
+    setSoundVolume(saved.soundVolume ?? soundVolumeInput.value);
+  }
+
+  function openAudioDb() {
+    if (audioDbPromise) return audioDbPromise;
+    audioDbPromise = new Promise((resolve, reject) => {
+      if (!window.indexedDB) { reject(new Error('IndexedDB недоступна')); return; }
+      const request = indexedDB.open(AUDIO_DB_NAME, 1);
+      request.onupgradeneeded = () => {
+        const db = request.result;
+        if (!db.objectStoreNames.contains(AUDIO_DB_STORE)) db.createObjectStore(AUDIO_DB_STORE);
+      };
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error || new Error('Не удалось открыть хранилище звуков'));
+    });
+    return audioDbPromise;
+  }
+  function audioDbAction(mode, action, stage, value) {
+    return openAudioDb().then(db => new Promise((resolve, reject) => {
+      const tx = db.transaction(AUDIO_DB_STORE, mode);
+      const store = tx.objectStore(AUDIO_DB_STORE);
+      const request = action === 'get' ? store.get(String(stage))
+        : action === 'put' ? store.put(value, String(stage))
+        : store.delete(String(stage));
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error || new Error('Ошибка хранилища звуков'));
+      tx.onabort = () => reject(tx.error || new Error('Операция со звуком отменена'));
+    }));
+  }
+  function updateStageAudioRow(stage, name) {
+    const row = stageAudioList.querySelector('[data-stage-audio="' + stage + '"]');
+    if (!row) return;
+    const nameNode = row.querySelector('[data-audio-file-name]');
+    const testButton = row.querySelector('[data-audio-test]');
+    const removeButton = row.querySelector('[data-audio-remove]');
+    if (nameNode) nameNode.textContent = name || 'Файл не выбран';
+    if (testButton) testButton.disabled = !stageAudio.has(stage);
+    if (removeButton) removeButton.disabled = !stageAudio.has(stage);
+  }
+  function buildStageAudioRows() {
+    stageAudioList.innerHTML = '';
+    STAGES.forEach((stage, index) => {
+      const number = index + 1;
+      const row = document.createElement('div');
+      row.className = 'audio-stage-row';
+      row.setAttribute('data-stage-audio', String(number));
+      row.innerHTML =
+        '<div class="audio-stage-head"><div class="audio-stage-name"><b>' +
+        String(number).padStart(2, '0') + '</b>' + stage.name +
+        '</div><span class="audio-stage-file" data-audio-file-name>Файл не выбран</span></div>' +
+        '<div class="audio-stage-actions">' +
+        '<button type="button" class="pick" data-audio-pick>Выбрать файл</button>' +
+        '<button type="button" data-audio-test disabled>Тест</button>' +
+        '<button type="button" data-audio-remove disabled>Удалить</button></div>' +
+        '<input class="audio-file-input" type="file" accept="audio/mpeg,audio/wav,audio/ogg,audio/*">';
+      const input = row.querySelector('input[type="file"]');
+      row.querySelector('[data-audio-pick]').addEventListener('click', () => input.click());
+      input.addEventListener('change', async () => {
+        const file = input.files && input.files[0];
+        if (!file) return;
+        try {
+          const saved = { blob: file, name: file.name, type: file.type || 'audio/mpeg' };
+          await audioDbAction('readwrite', 'put', number, saved);
+          const old = audioObjectUrls.get(number);
+          if (old) URL.revokeObjectURL(old);
+          const url = URL.createObjectURL(file);
+          audioObjectUrls.set(number, url);
+          stageAudio.set(number, { url, name: file.name });
+          updateStageAudioRow(number, file.name);
+          $('audioStorageStatus').textContent = 'Звуки сохранены в браузере';
+        } catch (error) {
+          $('audioStorageStatus').textContent = error.message || 'Не удалось сохранить звук';
+        } finally { input.value = ''; }
+      });
+      row.querySelector('[data-audio-test]').addEventListener('click', () => playStageSound(number, true));
+      row.querySelector('[data-audio-remove]').addEventListener('click', async () => {
+        try {
+          await audioDbAction('readwrite', 'delete', number);
+          const old = audioObjectUrls.get(number);
+          if (old) URL.revokeObjectURL(old);
+          audioObjectUrls.delete(number);
+          stageAudio.delete(number);
+          updateStageAudioRow(number, '');
+          $('audioStorageStatus').textContent = 'Файл этапа удалён';
+        } catch (error) {
+          $('audioStorageStatus').textContent = error.message || 'Не удалось удалить звук';
+        }
+      });
+      stageAudioList.appendChild(row);
+    });
+  }
+  async function loadStageAudioFiles() {
+    let loaded = 0;
+    try {
+      for (let stage = 1; stage <= STAGES.length; stage++) {
+        const saved = await audioDbAction('readonly', 'get', stage);
+        if (!saved || !saved.blob) continue;
+        const url = URL.createObjectURL(saved.blob);
+        audioObjectUrls.set(stage, url);
+        stageAudio.set(stage, { url, name: saved.name || 'Аудиофайл' });
+        updateStageAudioRow(stage, saved.name || 'Аудиофайл');
+        loaded++;
+      }
+      $('audioStorageStatus').textContent = loaded ? 'Загружено звуков: ' + loaded : 'Звуки не добавлены';
+    } catch (error) {
+      $('audioStorageStatus').textContent = 'Хранилище звуков недоступно';
+      console.warn('Sumerki audio storage:', error);
+    }
+  }
+  function stopPlayingAudio() {
+    if (!playingAudio) return;
+    try { playingAudio.pause(); playingAudio.currentTime = 0; } catch (_) {}
+    playingAudio = null;
+  }
+  function playStageSound(stage, force = false) {
+    if (!force && (!soundEnabled || (inCompletionCycle && muteCycleSounds))) return;
+    const clip = stageAudio.get(Number(stage));
+    if (!clip || !clip.url || typeof Audio === 'undefined') return;
+    stopPlayingAudio();
+    const audio = new Audio(clip.url);
+    audio.volume = clampNumber(soundVolume, 0, 100, 80) / 100;
+    playingAudio = audio;
+    audio.addEventListener('ended', () => { if (playingAudio === audio) playingAudio = null; });
+    audio.play().catch(error => {
+      console.warn('Sumerki stage audio:', error);
+      if (playingAudio === audio) playingAudio = null;
+    });
+  }
+
 
   // DonationAlerts direct widget-socket integration.
   // Uses each streamer's own Secret token; no OAuth app, callback, or hosted bridge.
