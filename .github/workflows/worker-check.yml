@@ -6,6 +6,7 @@ on:
     paths:
       - "worker/**"
       - "admin.html"
+      - "da-cloudflare.js"
       - ".github/workflows/worker-check.yml"
   pull_request:
     paths:
@@ -24,6 +25,8 @@ jobs:
           node-version: 22
       - name: Check Cloudflare Worker syntax
         run: node --input-type=module --check < worker/src/index.js
+      - name: Check Sumerki OBS bridge syntax
+        run: node --check da-cloudflare.js
       - name: Check inline scripts in admin page
         run: |
           python - <<'PY'
