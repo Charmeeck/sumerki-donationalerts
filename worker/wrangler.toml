@@ -18,6 +18,7 @@ tag = "v1"
 new_sqlite_classes = ["DonationAlertsListener"]
 
 [vars]
+DA_CLIENT_ID = "23963"
 WORKER_BASE_URL = "https://sumerki-donations.charmwizard.workers.dev"
 ALLOWED_ORIGIN = "https://charmeeck.github.io"
 ADMIN_PAGE_URL = "https://charmeeck.github.io/sumerki-donationalerts/admin.html"
