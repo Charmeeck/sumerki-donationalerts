@@ -119,8 +119,8 @@ th{color:#9edfff}
     <p>Сумерки остаются локальным файлом на компьютере. Скопируй параметр ниже и добавь его в конец file-URL виджета в OBS: .../index.html?key=...</p>
     <div id="obsUrl" class="url"></div>
     <div class="actions">
-      <button id="copyUrlBtn">Скопировать ссылку</button>
-      <button id="rotateUrlBtn" class="secondary">Создать новую ссылку</button>
+      <button id="copyUrlBtn">Скопировать параметр</button>
+      <button id="rotateUrlBtn" class="secondary">Создать новый ключ</button>
     </div>
     <p class="small">В OBS открой свойства Browser Source, отключи флажок «Локальный файл» и укажи полный путь к своему index.html в формате file:///C:/.../index.html, затем добавь скопированный параметр. Размер виджета оставь как в текущей сцене. После смены ключа обнови параметр в OBS.</p>
     <div id="urlStatus" class="status good"></div>
@@ -430,7 +430,7 @@ th{color:#9edfff}
   });
 
   $('rotateUrlBtn').addEventListener('click', async () => {
-    if (!confirm('Создать новую ссылку для OBS? Старая перестанет работать.')) return;
+    if (!confirm('Создать новый ключ для OBS? Старая перестанет работать.')) return;
     try {
       const result = await api('/api/widget/rotate', 'POST', {});
       currentWidgetUrl = result.widget_url;
