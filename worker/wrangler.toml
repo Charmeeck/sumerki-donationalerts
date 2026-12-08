@@ -1,0 +1,26 @@
+name = "sumerki-donations"
+main = "src/index.js"
+compatibility_date = "2026-12-08"
+workers_dev = true
+
+[observability]
+enabled = true
+
+[vars]
+APP_BASE_URL = "https://charmeeck.github.io/sumerki-donationalerts"
+ALLOWED_ORIGIN = "https://charmeeck.github.io"
+WORKER_BASE_URL = "https://sumerki-donations.charmwizard.workers.dev"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "sumerki-donations-db"
+database_id = "6a1da979-6acd-4d1b-bfc7-e83a1636e179"
+migrations_dir = "migrations"
+
+[[durable_objects.bindings]]
+name = "DA_STREAM"
+class_name = "DonationAlertsStream"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["DonationAlertsStream"]
