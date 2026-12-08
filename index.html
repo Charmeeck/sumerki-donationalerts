@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex,nofollow">
+  <meta name="theme-color" content="#101827">
+  <title>Сумерки — подключение DonationAlerts</title>
+  <style>
+    :root{color-scheme:dark;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;background:#0b1220;color:#f4f7fb}
+    *{box-sizing:border-box}
+    body{margin:0;min-height:100vh;display:grid;place-items:center;padding:24px;background:radial-gradient(ellipse at 50% 0%,#1d3554 0%,#0b1220 62%)}
+    main{width:min(100%,680px);padding:clamp(24px,5vw,44px);border:1px solid #33445d;border-radius:20px;background:#111c2d;box-shadow:0 24px 80px #0007}
+    .mark{width:48px;height:48px;border-radius:14px;display:grid;place-items:center;background:#24466c;color:#fff;font-size:25px;margin-bottom:22px}
+    h1{font-size:clamp(26px,5vw,36px);margin:0 0 12px}
+    p{color:#c3cede;line-height:1.65;margin:10px 0}
+    .status{display:inline-flex;align-items:center;gap:9px;margin:18px 0 8px;padding:8px 12px;border:1px solid #806b38;border-radius:999px;color:#f2d58c;background:#3a301b;font-size:14px}
+    .dot{width:8px;height:8px;border-radius:50%;background:#e2b84f}
+    .note{margin-top:22px;padding:16px;border-radius:12px;background:#0b1422;border:1px solid #28384e;font-size:14px}
+    footer{margin-top:26px;color:#8493a8;font-size:12px}
+  </style>
+</head>
+<body>
+  <main>
+    <div class="mark" aria-hidden="true">☾</div>
+    <h1>Сумерки</h1>
+    <p>Служебная страница отдельной интеграции OBS-виджета с DonationAlerts.</p>
+    <div class="status"><span class="dot"></span>Интеграция пока настраивается</div>
+    <div class="note">
+      <strong>Пока не подключайте аккаунт.</strong>
+      <p>Серверная часть OAuth ещё не опубликована. Эта страница не запрашивает пароль, Client Secret или токены DonationAlerts.</p>
+    </div>
+    <footer>Проект «Сумерки» · независимая интеграция</footer>
+  </main>
+</body>
+</html>
