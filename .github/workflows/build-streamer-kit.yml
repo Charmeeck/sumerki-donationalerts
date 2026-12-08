@@ -1,0 +1,28 @@
+name: Build Sumerki streamer kit
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "scripts/package-streamer-kit.py"
+      - "docs/STREAMER_INSTALL_RU.md"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Build distributable package
+        run: python3 scripts/package-streamer-kit.py
+      - name: Upload package
+        uses: actions/upload-artifact@v4
+        with:
+          name: sumerki-streamer-kit-v0.3.32
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 14
