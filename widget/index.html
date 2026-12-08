@@ -2,50 +2,1147 @@
 <html lang="ru">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Сумерки — OBS</title>
-<style>html,body{margin:0;width:100%;height:100%;background:transparent;color:#fff;font:14px system-ui}body{display:grid;place-items:center}.status{padding:10px 14px;border:1px solid #49627c;border-radius:10px;background:#101b2bcc;color:#d9e8f7}body.ready .status{display:none}</style>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Сумерки — донат-бар v0.3.28</title>
+<style>
+  :root {
+    --forest-opacity: .36;
+    --fade-ms: 1250ms;
+    --cycle-ms: 5000ms;
+    --tube-x: 6%;
+    --tube-w: 88%;
+    --tube-y: calc(50% + 84px);
+    --photo-y: calc(50% - 156px);
+    --photo-w: min(23vw, 440px);
+    --photo-card-top: calc(var(--photo-y) - 30px);
+    --photo-card-h: calc(var(--photo-w) * 760 / 1580 + 60px);
+    /* The forest band starts 20 px above the photo card and ends 20 px
+       beyond the lower edge of the photo/bar group. */
+    --forest-top: calc(var(--photo-card-top) - 20px);
+    --forest-bottom: max(
+      calc(var(--photo-card-top) + var(--photo-card-h) + 20px),
+      calc(var(--tube-y) + clamp(38px, 4.3vh, 48px) + 20px)
+    );
+    --forest-band-h: calc(var(--forest-bottom) - var(--forest-top));
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    width: 100%; height: 100%; margin: 0; overflow: hidden;
+    background: transparent;
+  }
+  body { font-family: Arial, sans-serif; }
+  #stage {
+    position: fixed; inset: 0; width: 100vw; height: 100vh;
+    overflow: hidden; background: transparent !important; isolation: isolate;
+  }
+  /* Compact moonlit forest band: 20 px of breathing room above the cards,
+     and a matching lower margin beyond the photo/tube group. The sharp center
+     stays clear while a separate blurred copy feathers the top and bottom edges. */
+  #forest-layer {
+    position: absolute; z-index: 0; pointer-events: none;
+    left: 0; top: var(--forest-top); width: 100%; height: var(--forest-band-h);
+    transform: none;
+    opacity: var(--forest-opacity);
+    transition: opacity 260ms ease;
+    overflow: visible; background: transparent;
+  }
+  #forest, #forest-blur {
+    position: absolute; inset: 0; width: 100%; height: 100%;
+    object-fit: cover; object-position: center 40%;
+  }
+  #forest {
+    z-index: 0;
+    -webkit-mask-image: linear-gradient(180deg,
+      transparent 0,
+      #000 48px,
+      #000 calc(100% - 48px),
+      transparent 100%);
+    mask-image: linear-gradient(180deg,
+      transparent 0,
+      #000 48px,
+      #000 calc(100% - 48px),
+      transparent 100%);
+  }
+  /* A soft, blurred duplicate is visible only near the upper and lower edges.
+     Its filter can extend past the band, eliminating the hard horizontal seam. */
+  #forest-blur {
+    z-index: 1; filter: blur(20px); opacity: .9;
+    -webkit-mask-image: linear-gradient(180deg,
+      transparent 0,
+      rgba(0,0,0,.42) 14px,
+      #000 36px,
+      transparent 86px,
+      transparent calc(100% - 86px),
+      #000 calc(100% - 36px),
+      rgba(0,0,0,.42) calc(100% - 14px),
+      transparent 100%);
+    mask-image: linear-gradient(180deg,
+      transparent 0,
+      rgba(0,0,0,.42) 14px,
+      #000 36px,
+      transparent 86px,
+      transparent calc(100% - 86px),
+      #000 calc(100% - 36px),
+      rgba(0,0,0,.42) calc(100% - 14px),
+      transparent 100%);
+  }
+  #vignette {
+    position: absolute; z-index: 2; inset: 0; pointer-events: none;
+    background:
+      linear-gradient(180deg, rgba(1,7,17,.03) 0%, rgba(1,7,17,.08) 50%, rgba(1,5,13,.16) 100%),
+      radial-gradient(ellipse at center, transparent 42%, rgba(1,5,13,.28) 100%);
+  }
+
+  /* Two layers allow a real cross-fade: the old photo dissolves as the new one appears. */
+  .scene-layer {
+    position: absolute;
+    z-index: 3;
+    /* Photo cards grow by another 15 px on each side; all stages keep the same outer box. */
+    top: calc(var(--photo-y) - 30px);
+    left: 50%;
+    width: calc(var(--photo-w) + 60px);
+    height: calc(var(--photo-w) * 760 / 1580 + 60px);
+    aspect-ratio: auto;
+    transform: translate(-50%, 10px) scale(1.015);
+    opacity: 0;
+    filter: blur(19px);
+    pointer-events: none;
+    transition:
+      opacity var(--fade-ms) ease-in-out,
+      filter var(--fade-ms) cubic-bezier(.2,.7,.2,1),
+      transform var(--fade-ms) cubic-bezier(.2,.7,.2,1);
+    will-change: opacity, filter, transform, left;
+  }
+  /* The photo content sits a little lower inside the enlarged card, leaving more air above hairstyles. */
+  .scene-layer img {
+    position: absolute; left: 5%; top: 8%;
+    display: block; width: 90%; height: 84%; object-fit: contain;
+    filter: drop-shadow(0 8px 18px rgba(0,0,0,.24));
+  }
+  /* All seven scenes share one identical card size, position, and image inset. */
+  .scene-layer::before {
+    content: ""; position: absolute; inset: -10% -8%; z-index: -1;
+    border-radius: 50%; opacity: 0;
+    background: radial-gradient(ellipse at center, rgba(180,14,39,.2) 0%, rgba(75,10,26,.1) 42%, transparent 72%);
+    filter: blur(28px);
+    transition: opacity var(--fade-ms) ease;
+  }
+  .scene-layer.is-visible {
+    opacity: 1; filter: blur(0); transform: translate(-50%, 0) scale(1);
+  }
+  .scene-layer.is-visible::before { opacity: .8; }
+  .scene-layer.is-leaving {
+    opacity: 0; filter: blur(22px); transform: translate(-50%, -7px) scale(.985);
+  }
+  .scene-layer.is-leaving::before { opacity: 0; }
+
+  /* Tiny diffuse glow only — no arrow or long connector line. */
+  #connector-haze {
+    position: absolute; z-index: 2; pointer-events: none;
+    left: 17%; top: calc(50% + 49px);
+    width: 34px; height: 22px; transform: translateX(-50%);
+    opacity: .26; filter: blur(13px);
+    background: radial-gradient(ellipse at center, rgba(234,22,55,.42) 0%, rgba(180,10,38,.16) 40%, transparent 78%);
+    transition: left var(--fade-ms) ease, opacity 280ms ease;
+  }
+
+  /* Slimmer, wider blood-glass tube; it stays inside the compact overlay band. */
+  #meter {
+    position: absolute; z-index: 4; left: var(--tube-x); top: var(--tube-y);
+    width: var(--tube-w); height: clamp(38px, 4.3vh, 48px);
+    border-radius: 999px;
+    background: linear-gradient(180deg, rgba(216,232,245,.16), rgba(4,10,20,.78) 28%, rgba(3,8,16,.7) 68%, rgba(209,225,238,.18));
+    border: 3px solid rgba(204,222,238,.86);
+    box-shadow:
+      0 0 0 1px rgba(255,255,255,.2) inset,
+      0 0 12px rgba(177,208,233,.26),
+      0 0 25px rgba(190,14,40,.14);
+  }
+  #meter::before {
+    content:""; position:absolute; inset:4px; border-radius:999px;
+    border:1px solid rgba(255,255,255,.3); pointer-events:none;
+  }
+  #meter-inner {
+    position:absolute; inset:7px; overflow:hidden; border-radius:999px;
+    background: linear-gradient(180deg, rgba(1,7,16,.88), rgba(6,13,24,.94));
+    box-shadow: 0 2px 8px rgba(0,0,0,.5) inset;
+  }
+  #blood-fill {
+    position:absolute; top:0; bottom:0; left:0; width:0%; overflow:hidden;
+    border-radius:999px;
+    background: linear-gradient(180deg, #ff6370 0%, #f0183a 23%, #b90025 62%, #630018 100%);
+    box-shadow: 0 0 12px rgba(255,20,54,.78), 0 0 26px rgba(211,0,38,.44);
+    transition: width 950ms cubic-bezier(.18,.72,.24,1);
+  }
+  #blood-fill::before {
+    content:""; position:absolute; left:-5%; right:-5%; top:-9px; height:30px;
+    background:
+      radial-gradient(ellipse at 18% 70%, rgba(255,230,235,.78) 0 2px, transparent 5px),
+      radial-gradient(ellipse at 42% 55%, rgba(255,197,208,.72) 0 2px, transparent 6px),
+      radial-gradient(ellipse at 72% 68%, rgba(255,225,232,.62) 0 2px, transparent 5px),
+      linear-gradient(180deg, rgba(255,120,139,.55), rgba(255,30,62,.12) 52%, transparent);
+    filter: blur(2px); opacity:.72; animation: bloodSurface 3.2s ease-in-out infinite alternate;
+  }
+  #blood-fill::after {
+    content:""; position:absolute; inset:0;
+    background:
+      repeating-linear-gradient(165deg, transparent 0 27px, rgba(255,158,174,.11) 28px 30px, transparent 32px 55px),
+      linear-gradient(180deg, rgba(255,255,255,.12), transparent 34%, rgba(0,0,0,.12));
+    mix-blend-mode: screen; opacity:.72;
+  }
+  @keyframes bloodSurface {
+    from { transform: translateX(-2.2%) skewX(-5deg); }
+    to { transform: translateX(2.2%) skewX(5deg); }
+  }
+  .marker {
+    position:absolute; top:50%; width:clamp(21px,1.65vw,32px); height:clamp(21px,1.65vw,32px);
+    transform:translate(-50%,-50%); border-radius:50%; z-index:5;
+    border:3px solid rgba(192,216,237,.92);
+    background: radial-gradient(circle at 36% 30%, #24384b, #07111f 68%);
+    box-shadow: 0 0 7px rgba(0,0,0,.8), 0 0 3px rgba(255,255,255,.24) inset;
+    transition: border-color .35s ease, background .35s ease, box-shadow .35s ease, transform .35s ease;
+  }
+  .marker.done {
+    border-color: rgba(235,80,103,.95);
+    background: radial-gradient(circle at 35% 28%, #fa7887, #ad0628 56%, #4b0014 100%);
+    box-shadow: 0 0 7px rgba(236,15,55,.52), 0 0 10px rgba(215,5,45,.3) inset;
+  }
+  .marker.active {
+    border-color: #fff2f4;
+    background: radial-gradient(circle, #fff 0 12%, #ff8c9a 17%, #ef173e 42%, #780018 74%);
+    box-shadow: 0 0 0 4px rgba(233,15,51,.24), 0 0 15px 7px rgba(237,10,52,.73), 0 0 30px 12px rgba(207,0,38,.34);
+    transform:translate(-50%,-50%) scale(1.12);
+  }
+
+  /* Settings are shown only with ?editor=1 or Ctrl+Shift+E. */
+  #settings {
+    position:absolute; z-index:20; top:20px; left:20px; width:min(340px, calc(100vw - 40px));
+    padding:16px 16px 14px; border-radius:14px;
+    color:#e7edf5; background:rgba(5,12,23,.92); border:1px solid rgba(157,189,219,.34);
+    box-shadow:0 12px 40px rgba(0,0,0,.48); backdrop-filter:blur(12px);
+    display:none; font-size:13px;
+    max-height:calc(100vh - 40px); overflow-y:auto; overscroll-behavior:contain;
+  }
+  #settings.open { display:block; }
+  #settings::-webkit-scrollbar { width:7px; }
+  #settings::-webkit-scrollbar-thumb { background:rgba(139,164,190,.38); border-radius:8px; }
+  .audio-section { margin-top:16px; padding-top:12px; border-top:1px solid rgba(164,190,216,.2); }
+  .audio-section-title { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:5px; }
+  .audio-section-title strong { font-size:14px; color:#f0f4f8; }
+  #audioStorageStatus { color:#91a7bd; font-size:10px; text-align:right; }
+  .audio-master { margin:8px 0 10px; }
+  .audio-stage-row { padding:8px 0; border-top:1px solid rgba(153,177,200,.13); }
+  .audio-stage-head { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+  .audio-stage-name { min-width:0; color:#dce7f1; font-size:12px; line-height:1.3; }
+  .audio-stage-name b { color:#ffb5c0; margin-right:5px; font-variant-numeric:tabular-nums; }
+  .audio-stage-file { display:block; max-width:145px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:#8299b0; font-size:10px; text-align:right; }
+  .audio-stage-actions { display:grid; grid-template-columns:1fr 58px 58px; gap:6px; margin-top:6px; }
+  .audio-stage-actions button { padding:6px 7px; border:1px solid rgba(183,207,229,.25); border-radius:7px; color:#e7edf5; background:rgba(25,41,60,.88); cursor:pointer; font-size:11px; }
+  .audio-stage-actions button:disabled { opacity:.35; cursor:default; }
+  .audio-stage-actions button.pick { background:rgba(74,31,49,.78); border-color:rgba(201,85,112,.45); }
+  .audio-file-input { display:none; }
+  .audio-hint { margin:8px 0 2px; color:#8fa4ba; font-size:10px; line-height:1.45; }
+  .sound-checkbox { display:flex; align-items:center; gap:7px; color:#c8d6e5; font-size:12px; }
+  .sound-checkbox input { accent-color:#e51a3c; }
+  .settings-head { display:flex; align-items:center; justify-content:space-between; margin-bottom:12px; }
+  .settings-head strong { font-size:15px; letter-spacing:.03em; }
+  .settings-head button, .action-row button {
+    border:1px solid rgba(198,218,237,.35); border-radius:8px; padding:7px 10px;
+    color:#f1f5f9; background:rgba(31,48,68,.8); cursor:pointer;
+  }
+  .setting { margin:12px 0; }
+  .setting-top { display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:6px; }
+  .setting label { color:#c8d6e5; }
+  .setting output { color:#ffb1bd; font-variant-numeric:tabular-nums; }
+  input[type=range] { width:100%; accent-color:#e51a3c; cursor:pointer; }
+  input[type=number] {
+    width:112px; padding:6px 8px; border-radius:7px; color:#f3f6fa;
+    background:rgba(18,31,48,.95); border:1px solid rgba(170,195,220,.3);
+  }
+  .action-row { display:flex; gap:8px; flex-wrap:wrap; margin-top:14px; }
+  .action-row button.primary { background:#7b1028; border-color:#c8465d; }
+  .hint { margin-top:11px; color:#8fa4ba; font-size:11px; line-height:1.45; }
+  /* Settings gear appears only while the Browser Source is being interacted with. */
+  #settingsToggle {
+    display:block; position:absolute; z-index:21; top:18px; right:18px; width:40px; height:40px;
+    border:1px solid rgba(173,200,225,.48); border-radius:50%; color:#e7edf5;
+    background:rgba(7,17,30,.82); cursor:pointer; font-size:19px; line-height:1;
+    opacity:0; pointer-events:none; transition:opacity .16s ease, transform .16s ease;
+    box-shadow:0 3px 14px rgba(0,0,0,.35);
+  }
+  #stage:hover #settingsToggle,
+  #settingsToggle:focus-visible { opacity:.94; pointer-events:auto; }
+  #settingsToggle:hover { opacity:1; transform:scale(1.05); }
+  #settings.open + #settingsToggle { opacity:0; pointer-events:none; }
+  @media (max-aspect-ratio: 4/3) {
+    :root {
+      --tube-x: 4%; --tube-w: 92%;
+      --photo-w: min(34vw, 400px);
+      --photo-y: calc(50% - 145px);
+      --tube-y: calc(50% + 78px);
+    }
+  }
+  @media (max-height: 760px) {
+    :root { --photo-y: calc(50% - 134px); --photo-w: min(23vw, 390px); --tube-y: calc(50% + 82px); }
+  }
+
+  .da-section { margin-top:15px; padding:12px; border:1px solid rgba(112,164,203,.3); border-radius:11px; background:rgba(7,18,32,.72); }
+  .da-section-title { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:8px; }
+  .da-section-title strong { color:#e7f2fc; font-size:13px; }
+  .da-status { font-size:10px; color:#9bb2c8; text-align:right; }
+  .da-status[data-state="connected"] { color:#91e2b0; }
+  .da-status[data-state="error"] { color:#ff9dad; }
+  .da-status[data-state="connecting"] { color:#ffd58b; }
+  .da-diagnostic { margin-top:8px; padding:8px; border:1px solid rgba(183,207,229,.18); border-radius:7px; background:rgba(3,10,18,.5); color:#aebfd0; font-size:10px; line-height:1.45; }
+  .da-diagnostic strong { color:#e7f2fc; }
+  .da-diagnostic .diag-line { margin-top:3px; overflow-wrap:anywhere; }
+  .da-description,.da-note { color:#91a7bd; font-size:10px; line-height:1.45; margin:6px 0 9px; }
+  .da-field { display:block; margin:8px 0; }
+  .da-field span { display:block; color:#b9c9d9; font-size:10px; margin-bottom:4px; }
+  .da-field input { width:100%; min-width:0; border:1px solid rgba(170,198,222,.28); border-radius:7px; padding:7px 8px; color:#eef6ff; background:rgba(7,13,22,.86); outline:none; font-size:11px; }
+  .da-field input:focus { border-color:rgba(113,178,224,.8); }
+  .da-actions { display:grid; grid-template-columns:1fr 1fr; gap:6px; margin-top:8px; }
+  .da-actions button { padding:7px 8px; border:1px solid rgba(183,207,229,.25); border-radius:7px; color:#e7edf5; background:rgba(25,41,60,.88); cursor:pointer; font-size:11px; }
+  .da-actions button.primary { background:linear-gradient(180deg,#bd1838,#790d25); border-color:rgba(255,120,143,.55); }
+  .da-actions button.danger { background:rgba(78,26,38,.78); border-color:rgba(201,85,112,.45); }
+  .da-token-row { display:grid; grid-template-columns:1fr 78px; gap:6px; align-items:end; }
+  .da-token-row button { padding:7px 6px; border:1px solid rgba(183,207,229,.25); border-radius:7px; color:#e7edf5; background:rgba(25,41,60,.88); cursor:pointer; font-size:10px; }
+  #daAuthUrl { font-size:9px; color:#9fb1c5; }
+  .da-separator { height:1px; background:rgba(153,177,200,.14); margin:10px 0; }
+
+</style>
 </head>
 <body>
-<div class="status" id="status">Загрузка виджета «Сумерки»…</div>
+<div id="stage">
+  <div id="forest-layer">
+    <img id="forest" src="assets/forest_banner.jpg" alt="">
+    <img id="forest-blur" src="assets/forest_banner.jpg" alt="" aria-hidden="true">
+    <div id="vignette"></div>
+  </div>
+
+  <div id="connector-haze" aria-hidden="true"></div>
+  <div class="scene-layer" id="scene-a"><img alt=""></div>
+  <div class="scene-layer" id="scene-b"><img alt=""></div>
+
+  <div id="meter" aria-label="Шкала сбора">
+    <div id="meter-inner"><div id="blood-fill"></div></div>
+    <div class="marker" data-point="1" style="left:8%"></div>
+    <div class="marker" data-point="2" style="left:22%"></div>
+    <div class="marker" data-point="3" style="left:36%"></div>
+    <div class="marker" data-point="4" style="left:50%"></div>
+    <div class="marker" data-point="5" style="left:64%"></div>
+    <div class="marker" data-point="6" style="left:78%"></div>
+    <div class="marker" data-point="7" style="left:92%"></div>
+  </div>
+
+  <section id="settings" class="closed" aria-label="Настройки виджета">
+    <div class="settings-head">
+      <strong>Настройки донат-бара</strong>
+      <button id="hideSettings" type="button">Скрыть</button>
+    </div>
+    <div class="setting">
+      <div class="setting-top"><label for="forestOpacity">Интенсивность лесного фона</label><output id="forestOpacityOut">36%</output></div>
+      <input id="forestOpacity" type="range" min="0" max="100" step="1" value="36">
+    </div>
+    <div class="setting">
+      <div class="setting-top"><label for="transitionDuration">Плавность смены фото</label><output id="transitionDurationOut">1,25 с</output></div>
+      <input id="transitionDuration" type="range" min="400" max="2400" step="50" value="1250">
+    </div>
+    <div class="setting">
+      <div class="setting-top"><label for="cycleInterval">Интервал кадров после 100%</label><output id="cycleIntervalOut">5 с</output></div>
+      <input id="cycleInterval" type="range" min="2000" max="10000" step="500" value="5000">
+    </div>
+    <div class="setting">
+      <div class="setting-top"><label for="stageDelay">Задержка фото и звука после контрольной точки</label><output id="stageDelayOut">30 с</output></div>
+      <input id="stageDelay" type="range" min="0" max="120" step="5" value="30">
+      <div class="audio-hint" id="stageDelayHint">После достижения точки сумма и кровь обновляются сразу; фотография и её звук появляются через 30 секунд.</div>
+    </div>
+    <div class="setting">
+      <div class="setting-top"><label for="goalInput">Цель сбора, ₽</label><input id="goalInput" type="number" min="1" step="100" value="10000"></div>
+    </div>
+    <div class="setting">
+      <div class="setting-top"><label for="amountInput">Текущая сумма, ₽</label><output id="amountOut">4 286 ₽</output></div>
+      <input id="amountInput" type="range" min="0" max="10000" step="1" value="4286">
+    </div>
+    <div class="action-row">
+      <button class="primary" id="demoNext" type="button">Следующий этап</button>
+      <button id="demoFull" type="button">Заполнить до 100%</button>
+      <button id="demoReset" type="button">Сбросить</button>
+    </div>
+    <div class="hint">0% — лес полностью прозрачный и сквозь него виден ваш стрим; 100% — лес полностью виден. Меняется только лесная подложка: фотографии, кровь, стекло и маркеры не тускнеют. Лесной фон обрамляет фотокарточки и градусник: начинается с запасом 20 px над карточками, а сверху и снизу мягко размывается и растворяется в прозрачность. Луна остаётся справа на уровне фотографий. Сам OBS-холст остаётся 1920×1080. После достижения контрольной точки сумма и кровь обновляются сразу, а фотография и её звук — после установленной задержки.</div>
+
+    <div class="audio-section">
+      <div class="audio-section-title">
+        <strong>Звуки этапов</strong>
+        <span id="audioStorageStatus">Загрузка хранилища…</span>
+      </div>
+      <label class="sound-checkbox"><input id="soundEnabled" type="checkbox" checked> Включить звуки этапов</label>
+      <label class="sound-checkbox" style="margin-top:8px"><input id="muteCycleSounds" type="checkbox" checked> Не воспроизводить звуки при прокрутке после 100%</label>
+      <div class="setting audio-master">
+        <div class="setting-top"><label for="soundVolume">Общая громкость эффектов</label><output id="soundVolumeOut">80%</output></div>
+        <input id="soundVolume" type="range" min="0" max="100" step="1" value="80">
+      </div>
+      <div id="stageAudioList"></div>
+      <div class="audio-hint">Для каждого этапа можно выбрать отдельный MP3, WAV или OGG. Файл сохранится в локальном хранилище OBS Browser Source; повторно выбирать его после перезапуска не придётся. Кнопка «Тест» позволяет прослушать эффект. При достижении 100% звуки в бесконечной прокрутке по умолчанию отключены; снимите отдельную галочку, если хотите слышать их и во время прокрутки.</div>
+    </div>
+
+    <div class="da-section" id="donationAlertsSection">
+      <div class="da-section-title">
+        <strong>Интеграция донатов</strong>
+        <span class="da-status" id="daStatus" data-state="idle">Не настроена</span>
+      </div>
+      <div class="da-description">Подключение DonationAlerts и настройка суммы теперь выполняются в отдельной защищённой панели «Сумерки».</div>
+      <label class="da-field"><span>Валюта цели сбора (ISO 4217)</span><input id="daCurrency" type="text" maxlength="3" value="RUB" placeholder="RUB"></label>
+      <label class="da-field"><span>Стартовая сумма при настройке новой интеграции</span><input id="daStartAmount" type="number" min="0" step="1" value="0"></label>
+      <div class="da-actions">
+        <button type="button" id="daResetData">Сбросить накопление и ID</button>
+        <button type="button" id="daForgetSeen">Очистить только ID</button>
+      </div>
+      <div class="da-actions" style="grid-template-columns:1fr">
+        <button type="button" id="daVisualTest">Локальный тест виджета (без доната)</button>
+      </div>
+      <div class="da-note">Реальные донаты поступают через отдельный Cloudflare Worker. Не вводи здесь Secret token или OAuth-токены. Сумма, цель и валюта задаются в панели подключения. Локальный тест остаётся доступен для проверки анимации.</div>
+      <div class="da-note">Старая Socket.IO-авторизация отключена; при запуске старый токен из локального хранилища удаляется.</div>
+      <input id="daSecretToken" type="password" hidden>
+      <button type="button" id="daConnect" hidden>Подключить</button>
+      <button type="button" id="daDisconnect" hidden>Отключить</button>
+      <div id="daDiagnostic" hidden><div id="daDiagConnection"></div><div id="daDiagPacket"></div><div id="daDiagDonation"></div></div>
+    </div>
+  </section>
+  <button id="settingsToggle" type="button" title="Открыть настройки" aria-label="Открыть настройки">⚙</button>
+</div>
 <script>
-(async()=>{
- const status=document.getElementById('status');
- try{
-  const assetPaths=[
-   'assets/forest_banner.webp',
-   'assets/scenes/01_klass.webp',
-   'assets/scenes/02_mashina.webp',
-   'assets/scenes/03_priznanie.webp',
-   'assets/scenes/04_edvard.webp',
-   'assets/scenes/05_beysbol.webp',
-   'assets/scenes/06_zakusochnaya.webp',
-   'assets/scenes/07_vypusknoy.webp'
+(() => {
+  'use strict';
+  const STAGES = [
+    { name: 'Встреча в классе', src: 'assets/scenes/01_klass.webp' },
+    { name: 'Спасение от машины', src: 'assets/scenes/02_mashina.webp' },
+    { name: 'Признание', src: 'assets/scenes/03_priznanie.webp' },
+    { name: 'Блестящий Эдвард', src: 'assets/scenes/04_edvard.webp' },
+    { name: 'Бейсбол', src: 'assets/scenes/05_beysbol.webp' },
+    { name: 'Закусочная', src: 'assets/scenes/06_zakusochnaya.webp' },
+    { name: 'Выпускной бал', src: 'assets/scenes/07_vypusknoy.webp' }
   ];
-  const payloadPromise=fetch('./index.payload.gz.b64',{cache:'no-store'}).then(r=>{if(!r.ok)throw new Error('Не загружен HTML виджета: HTTP '+r.status);return r.text();});
-  const assetsPromise=Promise.all(assetPaths.map(async path=>{
-   const r=await fetch('./'+path+'.b64',{cache:'force-cache'});
-   if(!r.ok)throw new Error('Не загружен файл '+path);
-   return [path,(await r.text()).trim()];
-  }));
-  const [encoded,assets]=await Promise.all([payloadPromise,assetsPromise]);
-  const binary=atob(encoded.replace(/\s/g,''));
-  const bytes=Uint8Array.from(binary,c=>c.charCodeAt(0));
-  if(!('DecompressionStream' in window))throw new Error('Браузер OBS не поддерживает распаковку страницы.');
-  const stream=new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
-  let html=await new Response(stream).text();
-  for(const [path,b64] of assets){
-   const data='data:image/webp;base64,'+b64;
-   html=html.split(path).join(data);
+  // Logical marker positions are fixed to the seven CSS marker anchors.
+  // Read them from layout coordinates, not getBoundingClientRect(), because the
+  // active marker is animated with scale() and its rendered box can fluctuate by sub-pixels.
+  const MARKER_LEFT_PERCENTS = [8, 22, 36, 50, 64, 78, 92];
+  const DEMO_DEFAULT_GOAL = 10000;
+  const DEMO_DEFAULT_AMOUNT = 4286;
+  const $ = id => document.getElementById(id);
+  const forest = $('forest');
+  const fill = $('blood-fill');
+  const markers = [...document.querySelectorAll('.marker')];
+  const layers = [$('scene-a'), $('scene-b')];
+  const settings = $('settings');
+  const forestInput = $('forestOpacity');
+  const transitionInput = $('transitionDuration');
+  const cycleInput = $('cycleInterval');
+  const stageDelayInput = $('stageDelay');
+  const goalInput = $('goalInput');
+  const amountInput = $('amountInput');
+  const soundEnabledInput = $('soundEnabled');
+  const muteCycleSoundsInput = $('muteCycleSounds');
+  const soundVolumeInput = $('soundVolume');
+  const stageAudioList = $('stageAudioList');
+  let goal = DEMO_DEFAULT_GOAL;
+  let amount = DEMO_DEFAULT_AMOUNT;
+  let activeStage = -1;
+  let lastAmountStage = -1;
+  let soundVolume = 80;
+  let soundEnabled = true;
+  // By default, play milestone sounds once, then keep the 100% slideshow silent.
+  let muteCycleSounds = true;
+  let audioDbPromise = null;
+  const stageAudio = new Map();
+  const audioObjectUrls = new Map();
+  let playingAudio = null;
+  let shownLayer = -1;
+  let transitionTimer = null;
+  let cycleTimer = null;
+  let cycleIndex = 0;
+  let inCompletionCycle = false;
+  let currentTransitionMs = 1250;
+  let currentCycleMs = 5000;
+  let stageDelaySeconds = 30;
+  // Milestone events wait in order. Progress changes immediately; photos and sounds
+  // are replayed from this queue after the configured delay.
+  let stageEventQueue = [];
+  let stageDelayTimer = null;
+  let completionRequested = false;
+
+  // DonationAlerts direct widget-socket integration.
+  // Uses each streamer's own Secret token; no OAuth app, callback, or hosted bridge.
+  // The Socket.IO/Engine.IO v3 framing is handled with the browser's native WebSocket.
+  const DA_SOCKET_FALLBACK = 'wss://socket11.donationalerts.com';
+  let daSocketUrl = DA_SOCKET_FALLBACK;
+  const DA_TOKEN_KEY = 'sumerkiDaWidgetSecretToken_v1';
+  const DA_LEGACY_OAUTH_TOKEN_KEY = 'sumerkiDaAccessToken_v1';
+  const DA_CONFIG_KEY = 'sumerkiDaConfig_v1';
+  const DA_STATE_KEY = 'sumerkiDaState_v1';
+  let daToken = '';
+  let daCurrency = 'RUB';
+  let daStartAmount = 0;
+  let daEnabled = false;
+  let daConnected = false;
+  let daConnecting = false;
+  let daManualDisconnect = false;
+  let daSocket = null;
+  let daReconnectTimer = null;
+  let daReconnectAttempts = 0;
+  let daSeenIds = new Set();
+  let daRealAmount = null;
+  let daConnectResolver = null;
+  let daConnectRejecter = null;
+  let daHandshakeTimer = null;
+  let daAuthSent = false;
+  let daAuthTimer = null;
+  let daDonationEvents = 0;
+  let daDonationSeenThisConnection = false;
+  let daLastPacketLabel = 'нет данных';
+
+  // DonationAlerts assigns accounts to different Socket.IO hosts. The host is
+  // published in the official alerts widget HTML and must not be hard-coded.
+  async function daDiscoverSocketUrl(token) {
+    const url = 'https://www.donationalerts.com/widget/alerts?token=' + encodeURIComponent(token);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 12000);
+    try {
+      const response = await fetch(url, { method: 'GET', mode: 'cors', credentials: 'omit', cache: 'no-store', signal: controller.signal });
+      if (!response.ok) throw new Error('HTTP ' + response.status);
+      const html = await response.text();
+      const match = html.match(/io\([\'\"](?<url>wss?:\/\/[\w.:-]+)[\'\"]/);
+      if (!match || !match.groups || !match.groups.url) throw new Error('В HTML виджета не найден адрес Socket.IO.');
+      daSocketUrl = match.groups.url.replace(/\/$/, '');
+      daSetDiagnostic('Адрес сервера DonationAlerts определён автоматически: ' + daSocketUrl, 'автоопределение socket-сервера');
+      return daSocketUrl;
+    } catch (error) {
+      daSocketUrl = DA_SOCKET_FALLBACK;
+      const reason = error && error.name === 'AbortError' ? 'тайм-аут' : (error && error.message || 'ошибка запроса');
+      daSetDiagnostic('Не удалось определить персональный socket-сервер (' + reason + '). Пробуем резервный адрес ' + daSocketUrl, 'ошибка автоопределения');
+      return daSocketUrl;
+    } finally { clearTimeout(timer); }
   }
-  document.open();
-  document.write(html);
-  document.close();
- }catch(error){
-  status.textContent='Не удалось загрузить виджет: '+(error&&error.message||error);
-  console.error('[Сумерки hosted loader]',error);
- }
+
+  function daSetStatus(message, state='idle') {
+    const el = $('daStatus');
+    if (!el) return;
+    el.textContent = message;
+    el.dataset.state = state;
+  }
+  function daSetDiagnostic(connectionText, packetLabel) {
+    if (connectionText) $('daDiagConnection').textContent = connectionText;
+    if (packetLabel) daLastPacketLabel = packetLabel;
+    $('daDiagPacket').textContent = 'Последний ответ сервера: ' + daLastPacketLabel;
+    $('daDiagDonation').textContent = 'Получено событий доната: ' + daDonationEvents;
+  }
+  function daStopAuthTimer() {
+    if (daAuthTimer) { clearTimeout(daAuthTimer); daAuthTimer = null; }
+  }
+  function daSaveConfig() {
+    try {
+      localStorage.setItem(DA_CONFIG_KEY, JSON.stringify({
+        currency: daCurrency, startAmount: daStartAmount, enabled: daEnabled
+      }));
+      localStorage.setItem(DA_STATE_KEY, JSON.stringify({
+        seenIds: [...daSeenIds].slice(-800), realAmount: daRealAmount
+      }));
+    } catch (e) { console.warn('Sumerki DA local storage:', e); }
+  }
+  function daLoadConfig() {
+    try {
+      const cfg = JSON.parse(localStorage.getItem(DA_CONFIG_KEY) || 'null') || {};
+      const state = JSON.parse(localStorage.getItem(DA_STATE_KEY) || 'null') || {};
+      daCurrency = String(cfg.currency || 'RUB').toUpperCase();
+      daStartAmount = Math.max(0, Number(cfg.startAmount) || 0);
+      daToken = '';
+      daEnabled = false;
+      localStorage.removeItem(DA_TOKEN_KEY);
+      daSeenIds = new Set(Array.isArray(state.seenIds) ? state.seenIds.map(String) : []);
+      daRealAmount = Number.isFinite(Number(state.realAmount)) ? Number(state.realAmount) : null;
+      // Do not reuse the obsolete OAuth token from v0.3.22.
+      localStorage.removeItem(DA_LEGACY_OAUTH_TOKEN_KEY);
+    } catch (e) { console.warn('Sumerki DA settings load:', e); }
+    $('daCurrency').value = daCurrency;
+    $('daStartAmount').value = String(daStartAmount);
+    $('daSecretToken').value = '';
+    daSetStatus('OAuth-интеграция будет добавлена отдельно');
+  }
+  function daRememberId(id) {
+    if (id === undefined || id === null || id === '') return false;
+    const key = String(id);
+    if (daSeenIds.has(key)) return false;
+    daSeenIds.add(key);
+    if (daSeenIds.size > 800) daSeenIds = new Set([...daSeenIds].slice(-600));
+    daSaveConfig();
+    return true;
+  }
+  function daNormalizeDonation(raw) {
+    if (!raw) return null;
+    let item = raw;
+    if (typeof item === 'string') {
+      try { item = JSON.parse(item); } catch (e) { return null; }
+    }
+    if (item && typeof item === 'object' && item.data && !item.id) item = item.data;
+    if (!item || typeof item !== 'object') return null;
+    if (item._is_test_alert === true || item.is_test === true || item.test === true) return null;
+    const alertType = item.alert_type ?? item.alertType;
+    if (alertType !== undefined && alertType !== null && String(alertType) !== '' && String(alertType) !== '1') return null;
+    const id = item.id ?? item.donation_id ?? item.alert_id;
+    if (id === undefined || id === null || id === '') return null;
+    const amountValue = Number(item.amount_main ?? item.amount_in_user_currency ?? item.amount);
+    if (!Number.isFinite(amountValue) || amountValue <= 0) return null;
+    const currency = String(item.currency ?? item.currency_main ?? item.user_currency ?? daCurrency).toUpperCase();
+    return { id, amount: amountValue, currency, username: String(item.username || item.name || 'Зритель') };
+  }
+  function daGetDonationValue(donation) {
+    const amountValue = Number(donation && donation.amount);
+    const currency = String(donation && donation.currency || '').toUpperCase();
+    if (!Number.isFinite(amountValue) || amountValue <= 0) return 0;
+    if (currency !== daCurrency) {
+      daSetStatus(`Пропуск доната ${currency || 'без валюты'} · цель ${daCurrency}`, 'error');
+      return 0;
+    }
+    return amountValue;
+  }
+  function daProcessLiveDonation(rawDonation) {
+    const donation = daNormalizeDonation(rawDonation);
+    if (!donation) return;
+    daStopAuthTimer();
+    daDonationEvents += 1;
+    daDonationSeenThisConnection = true;
+    daSetDiagnostic('Событие доната получено от сервера; токен принят для этого события', 'событие donation');
+    daSetStatus('Событие DonationAlerts получено', 'connected');
+    if (!daRememberId(donation.id)) return;
+    const value = daGetDonationValue(donation);
+    if (value <= 0) return;
+    if (daRealAmount === null) daRealAmount = daStartAmount;
+    daRealAmount += value;
+    setAmount(daRealAmount, { playSounds: true });
+    daSaveConfig();
+    daSetStatus(`Подключено · +${formatRubles(value)}`, 'connected');
+  }
+  function daStopTimers() {
+    if (daReconnectTimer) { clearTimeout(daReconnectTimer); daReconnectTimer = null; }
+    if (daHandshakeTimer) { clearTimeout(daHandshakeTimer); daHandshakeTimer = null; }
+    daStopAuthTimer();
+  }
+  function daCloseSocket() {
+    const socket = daSocket;
+    daSocket = null;
+    daConnected = false;
+    daAuthSent = false;
+    daStopAuthTimer();
+    if (socket) {
+      try { socket.onopen = socket.onmessage = socket.onerror = socket.onclose = null; socket.close(1000, 'manual disconnect'); } catch (e) {}
+    }
+  }
+  function daFailPendingConnect(error) {
+    if (daHandshakeTimer) { clearTimeout(daHandshakeTimer); daHandshakeTimer = null; }
+    if (daConnectRejecter) {
+      const reject = daConnectRejecter;
+      daConnectResolver = daConnectRejecter = null;
+      reject(error instanceof Error ? error : new Error(String(error || 'Ошибка соединения DonationAlerts.')));
+    }
+  }
+  function daHandleSocketPacket(event) {
+    const socket = daSocket;
+    if (!socket) return;
+    const packet = String(event.data || '');
+    // Engine.IO v3 open packet.
+    if (packet.charAt(0) === '0') {
+      try {
+        const handshake = JSON.parse(packet.slice(1));
+        const ping = Number(handshake && handshake.pingInterval);
+        daSetDiagnostic('WebSocket открыт; Engine.IO handshake получен' + (ping > 0 ? ` (ping ${ping} мс)` : ''), 'Engine.IO handshake');
+      } catch (e) { daSetDiagnostic('WebSocket открыт; получен handshake', 'Engine.IO handshake'); }
+      try { socket.send('40'); } catch (e) { daFailPendingConnect(new Error('Не удалось начать Socket.IO-сессию.')); }
+      return;
+    }
+    if (packet === '2') { try { socket.send('3'); } catch (e) {} return; }
+    if (packet === '1' || packet.startsWith('41')) {
+      daConnected = false;
+      daStopAuthTimer();
+      daStopAuthTimer();
+      daSetDiagnostic('Сервер закрыл соединение', 'Engine.IO close');
+      if (!daManualDisconnect) daSetStatus('DonationAlerts закрыл соединение', 'connecting');
+      return;
+    }
+    // Socket.IO namespace acknowledgement: this confirms the namespace only,
+    // not that DonationAlerts accepted the private widget token.
+    if (packet.startsWith('40')) {
+      if (!daAuthSent) {
+        daAuthSent = true;
+        daDonationSeenThisConnection = false;
+        try {
+          socket.send('42' + JSON.stringify(['add-user', { type: 'alert_widget', token: daToken, message_data: {} }]));
+          daConnected = true;
+          daReconnectAttempts = 0;
+          $('daSecretToken').value = '';
+          try { localStorage.setItem(DA_TOKEN_KEY, daToken); } catch (e) {}
+          daSetStatus('Сокет открыт · ждём событие DonationAlerts', 'connecting');
+          daSetDiagnostic('Команда add-user отправлена с полным форматом DonationAlerts; ожидаем первое событие сервера', 'Socket.IO namespace connected');
+          if (daRealAmount === null) {
+            daRealAmount = daStartAmount;
+            setAmount(daRealAmount, { playSounds: false });
+            daSaveConfig();
+          }
+          daStopAuthTimer();
+          daAuthTimer = setTimeout(() => {
+            if (daSocket === socket && daAuthSent && !daDonationSeenThisConnection) {
+              daSetStatus('Сокет открыт · подтверждения токена/доната нет', 'error');
+              daSetDiagnostic('За 20 секунд не пришло событие donation. Соединение открыто, но доставка событий пока не проверена.', daLastPacketLabel);
+            }
+          }, 20000);
+          if (daConnectResolver) {
+            const resolve = daConnectResolver;
+            daConnectResolver = daConnectRejecter = null;
+            if (daHandshakeTimer) { clearTimeout(daHandshakeTimer); daHandshakeTimer = null; }
+            resolve();
+          }
+        } catch (e) { daFailPendingConnect(new Error('Не удалось отправить токен в сокет DonationAlerts.')); }
+      }
+      return;
+    }
+    if (packet.startsWith('42')) {
+      let parts;
+      try { parts = JSON.parse(packet.slice(2)); } catch (e) { daSetDiagnostic('Получен пакет, но его формат не распознан', 'Socket.IO event (не JSON)'); return; }
+      if (!Array.isArray(parts) || !parts.length) return;
+      const eventName = String(parts[0] || '');
+      const payload = parts[1];
+      daSetDiagnostic('Сервер прислал событие Socket.IO: ' + (eventName || '(без имени)'), 'event ' + (eventName || '(без имени)'));
+      if (eventName === 'donation') {
+        daProcessLiveDonation(payload);
+      } else if (['error','auth_error','unauthorized','connect_error','connect-error'].includes(eventName)) {
+        const detail = typeof payload === 'string' ? payload : JSON.stringify(payload || {});
+        daStopAuthTimer();
+        daSetStatus('Ошибка авторизации/сокета', 'error');
+        daSetDiagnostic('Сервер сообщил об ошибке: ' + detail.slice(0, 180), 'event ' + eventName);
+      }
+      return;
+    }
+    if (packet.startsWith('44')) {
+      daStopAuthTimer();
+      daSetDiagnostic('Сервер отклонил Socket.IO-подключение', 'Socket.IO connect error');
+      daFailPendingConnect(new Error('Сервер DonationAlerts отклонил Socket.IO-подключение: ' + packet.slice(2, 220)));
+      return;
+    }
+    if (packet.startsWith('43')) {
+      daSetDiagnostic('Получено подтверждение Socket.IO ACK', 'Socket.IO ACK');
+      return;
+    }
+    daSetDiagnostic('Получен служебный пакет сервера', 'пакет ' + packet.slice(0, 2));
+  }
+  function daScheduleReconnect() {
+    if (!daEnabled || daManualDisconnect || daReconnectTimer) return;
+    daReconnectAttempts = Math.min(daReconnectAttempts + 1, 8);
+    const delay = Math.min(60000, 3000 * Math.pow(1.7, daReconnectAttempts - 1));
+    daSetStatus(`Связь потеряна · повтор через ${Math.ceil(delay/1000)} с`, 'connecting');
+    daReconnectTimer = setTimeout(() => {
+      daReconnectTimer = null;
+      daConnect(true).catch(error => {
+        console.warn('Sumerki DonationAlerts reconnect:', error);
+        daScheduleReconnect();
+      });
+    }, delay);
+  }
+  async function daConnect(isReconnect=false) {
+    if (daConnecting) return;
+    daStopTimers();
+    daToken = $('daSecretToken').value.trim() || daToken || localStorage.getItem(DA_TOKEN_KEY) || '';
+    daCurrency = ($('daCurrency').value.trim() || 'RUB').toUpperCase();
+    daStartAmount = Math.max(0, Number($('daStartAmount').value) || 0);
+    if (!daToken) throw new Error('Вставьте секретный токен DonationAlerts (Secret token), а не OAuth Access Token.');
+    if (!/^[A-Z]{3}$/.test(daCurrency)) throw new Error('Укажите код валюты из трёх букв, например RUB.');
+    daConnecting = true;
+    daManualDisconnect = false;
+    daEnabled = true;
+    daSaveConfig();
+    daSetStatus('Подключение к DonationAlerts…', 'connecting');
+    daSetDiagnostic('Открываем WebSocket-соединение…', 'нет данных');
+    try {
+      daCloseSocket();
+      await daDiscoverSocketUrl(daToken);
+      const socketUrl = daSocketUrl.replace(/\/$/, '') + '/socket.io/?EIO=3&transport=websocket';
+      const socket = new WebSocket(socketUrl);
+      daSocket = socket;
+      await new Promise((resolve, reject) => {
+        daConnectResolver = resolve;
+        daConnectRejecter = reject;
+        daHandshakeTimer = setTimeout(() => daFailPendingConnect(new Error('Тайм-аут подключения к сокету DonationAlerts.')), 15000);
+        socket.onmessage = daHandleSocketPacket;
+        socket.onerror = () => daFailPendingConnect(new Error('Ошибка WebSocket DonationAlerts. Проверьте доступ к ' + daSocketUrl + '.'));
+        socket.onclose = () => {
+          const wasPending = Boolean(daConnectRejecter);
+          daConnected = false;
+          if (wasPending) daFailPendingConnect(new Error('Сокет DonationAlerts закрылся при подключении.'));
+          if (daSocket === socket) daSocket = null;
+          if (!daManualDisconnect) daScheduleReconnect();
+        };
+      });
+      // Keep the diagnostic state set by the Socket.IO handler; namespace connection alone is not token confirmation.
+    } catch (error) {
+      daConnected = false;
+      if (daSocket) { try { daSocket.close(); } catch (e) {} daSocket = null; }
+      daSetStatus(error.message || 'Не удалось подключиться', 'error');
+      if (!isReconnect) throw error;
+      throw error;
+    } finally { daConnecting = false; }
+  }
+  function daDisconnect(clearToken=true) {
+    daManualDisconnect = true;
+    daEnabled = false;
+    daStopTimers();
+    daFailPendingConnect(new Error('Подключение отменено пользователем.'));
+    daCloseSocket();
+    if (clearToken) {
+      daToken = '';
+      try { localStorage.removeItem(DA_TOKEN_KEY); } catch (e) {}
+      $('daSecretToken').value = '';
+    }
+    daSaveConfig();
+    daSetStatus('Не подключено', 'idle');
+  }
+  function daResetData() {
+    daSeenIds = new Set();
+    daRealAmount = daStartAmount;
+    daSaveConfig();
+    setAmount(daRealAmount, { playSounds: false });
+    daSetStatus('Накопление и ID сброшены', 'idle');
+  }
+
+  function setLayerLeft(layer, stageIndex) {
+    const r = markers[stageIndex - 1].getBoundingClientRect();
+    const center = r.left + r.width / 2;
+    const leftPercent = (center / window.innerWidth) * 100;
+    layer.style.left = `${leftPercent}%`;
+    $('connector-haze').style.left = `${leftPercent}%`;
+  }
+  function hideAllPhotos() {
+    layers.forEach(l => { l.classList.remove('is-visible','is-leaving'); l.style.left='50%'; l.removeAttribute('data-stage'); });
+    shownLayer = -1;
+    $('connector-haze').style.opacity = '0';
+  }
+  function clearStageDelayTimer() {
+    if (stageDelayTimer) { clearTimeout(stageDelayTimer); stageDelayTimer = null; }
+  }
+  function completeAfterStageQueue() {
+    if (!completionRequested || stageEventQueue.length || !isGoalComplete(amount)) return;
+    if (inCompletionCycle) { completionRequested = false; return; }
+    completionRequested = false;
+    // The seventh milestone must be shown first; only the remaining final fill
+    // reaching 100% may start the endless slideshow.
+    if (activeStage !== 7) transitionPhoto(7, false, false);
+    inCompletionCycle = true;
+    cycleIndex = 7;
+    startCycleTimer();
+  }
+  function scheduleStageQueue() {
+    clearStageDelayTimer();
+    if (!stageEventQueue.length) {
+      completeAfterStageQueue();
+      return;
+    }
+    const wait = Math.max(0, stageEventQueue[0].dueAt - Date.now());
+    stageDelayTimer = setTimeout(() => {
+      stageDelayTimer = null;
+      const event = stageEventQueue.shift();
+      if (event && event.stage <= stageForAmount(amount)) {
+        transitionPhoto(event.stage, false, event.playSound);
+      }
+      scheduleStageQueue();
+    }, wait);
+  }
+  function rescheduleStageQueue() {
+    if (!stageEventQueue.length) return;
+    clearStageDelayTimer();
+    if (stageDelaySeconds === 0) {
+      const last = stageEventQueue[stageEventQueue.length - 1];
+      stageEventQueue = [];
+      if (last && last.stage <= stageForAmount(amount)) transitionPhoto(last.stage, false, last.playSound);
+      completeAfterStageQueue();
+      return;
+    }
+    let dueAt = Date.now();
+    stageEventQueue.forEach(event => {
+      dueAt += stageDelaySeconds * 1000;
+      event.dueAt = dueAt;
+    });
+    scheduleStageQueue();
+  }
+  function enqueueStageEvents(previousStage, nextStage, playSounds=true) {
+    if (nextStage <= previousStage) return;
+    if (nextStage <= 0) {
+      stageEventQueue = [];
+      clearStageDelayTimer();
+      transitionPhoto(0, false, false);
+      return;
+    }
+    if (stageDelaySeconds === 0) {
+      // With the delay disabled, show the latest reached stage immediately.
+      stageEventQueue = [];
+      clearStageDelayTimer();
+      transitionPhoto(nextStage, false, playSounds && nextStage > 0);
+      completeAfterStageQueue();
+      return;
+    }
+    let dueAt = stageEventQueue.length ? stageEventQueue[stageEventQueue.length - 1].dueAt : Date.now();
+    for (let stage = Math.max(0, previousStage) + 1; stage <= nextStage; stage++) {
+      dueAt += stageDelaySeconds * 1000;
+      stageEventQueue.push({ stage, dueAt, playSound: Boolean(playSounds) });
+    }
+    scheduleStageQueue();
+  }
+  function cancelStageEventsAbove(stage) {
+    stageEventQueue = stageEventQueue.filter(event => event.stage <= stage);
+    if (stageEventQueue.length) scheduleStageQueue();
+    else {
+      clearStageDelayTimer();
+      completeAfterStageQueue();
+    }
+  }
+
+  function transitionPhoto(stageIndex, force=false, playSound=true) {
+    if (stageIndex === activeStage && !force) return;
+    activeStage = stageIndex;
+    if (playSound && stageIndex > 0) playStageSound(stageIndex);
+    if (transitionTimer) { clearTimeout(transitionTimer); transitionTimer = null; }
+    if (stageIndex <= 0) {
+      if (shownLayer >= 0) {
+        const old = layers[shownLayer]; old.classList.remove('is-visible'); old.classList.add('is-leaving');
+        const oldIndex = shownLayer;
+        transitionTimer = setTimeout(() => { layers[oldIndex].classList.remove('is-leaving'); layers[oldIndex].querySelector('img').removeAttribute('src'); shownLayer=-1; }, currentTransitionMs + 80);
+      }
+      $('connector-haze').style.opacity = '0';
+      return;
+    }
+    const nextIndex = shownLayer === 0 ? 1 : 0;
+    const next = layers[nextIndex];
+    const oldIndex = shownLayer;
+    if (oldIndex >= 0) {
+      const old = layers[oldIndex]; old.classList.remove('is-visible'); old.classList.add('is-leaving');
+    }
+    const photo = next.querySelector('img');
+    next.dataset.stage = String(stageIndex);
+    photo.src = STAGES[stageIndex - 1].src;
+    setLayerLeft(next, stageIndex);
+    next.classList.remove('is-leaving','is-visible');
+    // Force style flush then enter to trigger the smoke-like CSS transition.
+    void next.offsetWidth;
+    requestAnimationFrame(() => requestAnimationFrame(() => next.classList.add('is-visible')));
+    shownLayer = nextIndex;
+    $('connector-haze').style.opacity = '.42';
+    if (oldIndex >= 0) {
+      transitionTimer = setTimeout(() => {
+        const old = layers[oldIndex]; old.classList.remove('is-leaving'); old.querySelector('img').removeAttribute('src');
+      }, currentTransitionMs + 100);
+    }
+  }
+  function updateMarkers(stage) {
+    markers.forEach((m, i) => {
+      m.classList.toggle('done', stage > i);
+      m.classList.toggle('active', stage === i + 1);
+    });
+  }
+  function updateCycleMarkers(activeIndex) {
+    markers.forEach((m, i) => {
+      m.classList.add('done');
+      m.classList.toggle('active', i === activeIndex - 1);
+    });
+  }
+  function setAmount(value, {persistDemo=false, playSounds=true}={}) {
+    const previousAmountStage = lastAmountStage;
+    amount = Math.max(0, Math.min(goal, Number(value) || 0));
+    amountInput.max = String(goal);
+    amountInput.value = String(Math.round(amount));
+    $('amountOut').textContent = formatRubles(amount);
+    fill.style.width = `${fillWidthForAmount(amount)}px`;
+    const goalComplete = isGoalComplete(amount);
+    const stage = stageForAmount(amount);
+    lastAmountStage = stage;
+    updateMarkers(stage);
+
+    if (stage < previousAmountStage) {
+      // A decrease/refund cancels milestones that are no longer covered and
+      // immediately returns the photo to the highest still-reached stage.
+      cancelStageEventsAbove(stage);
+      completionRequested = false;
+      if (cycleTimer) { clearInterval(cycleTimer); cycleTimer = null; }
+      if (inCompletionCycle) { inCompletionCycle = false; stopPlayingAudio(); }
+      if (stage !== activeStage) transitionPhoto(stage, false, false);
+    } else if (stage > previousAmountStage) {
+      if (playSounds) enqueueStageEvents(previousAmountStage, stage, true);
+      else {
+        stageEventQueue = [];
+        clearStageDelayTimer();
+        completionRequested = false;
+        transitionPhoto(stage, false, false);
+      }
+    } else if (!playSounds && stage !== activeStage) {
+      // Setup/goal edits are silent and should not leave a stale delayed photo.
+      stageEventQueue = [];
+      clearStageDelayTimer();
+      transitionPhoto(stage, false, false);
+    }
+
+    if (goalComplete) {
+      completionRequested = true;
+      if (!stageEventQueue.length) completeAfterStageQueue();
+    } else {
+      completionRequested = false;
+      if (cycleTimer) { clearInterval(cycleTimer); cycleTimer = null; }
+      if (inCompletionCycle) {
+        inCompletionCycle = false;
+        stopPlayingAudio();
+        // If the amount drops below the goal but remains beyond marker 7,
+        // restore the static seventh scene instead of leaving a carousel frame.
+        if (stage === 7 && activeStage !== 7) transitionPhoto(7, false, false);
+      }
+    }
+    if (persistDemo) saveSettings();
+  }
+  function startCycleTimer() {
+    if (cycleTimer) clearInterval(cycleTimer);
+    // Defensive guard: never start the slideshow before the numeric goal is actually reached.
+    if (!isGoalComplete()) { cycleTimer = null; inCompletionCycle = false; return; }
+    cycleTimer = setInterval(() => {
+      // Re-check the exact goal on every tick so a partial amount can never keep cycling.
+      if (!inCompletionCycle || !isGoalComplete()) {
+        clearInterval(cycleTimer);
+        cycleTimer = null;
+        inCompletionCycle = false;
+        return;
+      }
+      cycleIndex = (cycleIndex % 7) + 1;
+      // Sound is optional during the endless 100% slideshow; the default is silent.
+      transitionPhoto(cycleIndex, true, !muteCycleSounds);
+      updateCycleMarkers(cycleIndex); // All nodes stay complete; the photo's matching node glows.
+    }, currentCycleMs);
+  }
+  function setGoal(value) {
+    const g = Math.max(1, Number(value) || DEMO_DEFAULT_GOAL);
+    goal = g; goalInput.value = String(g); amountInput.max = String(g);
+    amount = Math.min(amount, goal);
+    setAmount(amount, { playSounds: false });
+  }
+  function openSettings(open) { if (open) document.body.classList.add('editor-enabled'); settings.classList.toggle('open', open); settings.classList.toggle('closed', !open); }
+
+  forestInput.addEventListener('input', e => setForestOpacity(e.target.value));
+  transitionInput.addEventListener('input', e => setTransition(e.target.value));
+  soundEnabledInput.addEventListener('change', e => setSoundEnabled(e.target.checked));
+  muteCycleSoundsInput.addEventListener('change', e => setMuteCycleSounds(e.target.checked));
+  soundVolumeInput.addEventListener('input', e => setSoundVolume(e.target.value));
+  cycleInput.addEventListener('input', e => setCycleInterval(e.target.value));
+  stageDelayInput.addEventListener('input', e => setStageDelay(e.target.value));
+  $('daSecretToken').addEventListener('change', () => {
+    const entered = $('daSecretToken').value.trim();
+    if (entered) daToken = entered;
+  });
+  $('daCurrency').addEventListener('change', () => { daCurrency = ($('daCurrency').value.trim() || 'RUB').toUpperCase(); $('daCurrency').value = daCurrency; daSaveConfig(); });
+  $('daStartAmount').addEventListener('change', () => { daStartAmount = Math.max(0, Number($('daStartAmount').value) || 0); $('daStartAmount').value = String(daStartAmount); daSaveConfig(); });
+  $('daConnect').addEventListener('click', () => daConnect(false).catch(error => alert('DonationAlerts: ' + (error.message || error))));
+  $('daDisconnect').addEventListener('click', () => daDisconnect(true));
+  $('daVisualTest').addEventListener('click', () => {
+    const before = amount;
+    const step = Math.max(1, goal * 0.12);
+    const testValue = Math.min(goal, before + step);
+    daSetDiagnostic('Запущен локальный визуальный тест; событие не отправляется в DonationAlerts и не сохраняется', 'локальный тест');
+    setAmount(testValue, { playSounds: false });
+    window.setTimeout(() => {
+      setAmount(before, { playSounds: false });
+      daSetDiagnostic('Локальный тест завершён; исходное значение восстановлено', 'локальный тест завершён');
+    }, 2200);
+  });
+  $('daResetData').addEventListener('click', () => {
+    if (!confirm('Сбросить накопленную сумму и локальный список ID донатов? Уже пришедшие донаты не будут восстановлены автоматически.')) return;
+    daResetData();
+  });
+  $('daForgetSeen').addEventListener('click', () => {
+    if (!confirm('Очистить список обработанных ID? Повторно поступившее событие может быть учтено второй раз.')) return;
+    daSeenIds = new Set(); daSaveConfig(); daSetStatus('Список ID очищен', 'idle');
+  });
+  amountInput.addEventListener('input', e => setAmount(e.target.value));
+  goalInput.addEventListener('change', e => setGoal(e.target.value));
+  $('hideSettings').addEventListener('click', () => openSettings(false));
+  $('settingsToggle').addEventListener('click', () => openSettings(!settings.classList.contains('open')));
+  $('demoNext').addEventListener('click', () => {
+    const currentStage = stageForAmount(amount);
+    const nextStage = currentStage + 1;
+    // Demo amounts are whole rubles. Round upward to the first whole ruble
+    // that has actually crossed the next physical marker, so the button never
+    // lands just below a threshold and appear to require a second click.
+    if (nextStage <= 7) {
+      const nextAmount = Math.min(goal, Math.ceil(amountForStage(nextStage) - 1e-7));
+      setAmount(nextAmount);
+    } else {
+      setAmount(goal);
+    }
+  });
+  $('demoFull').addEventListener('click', () => setAmount(goal));
+  $('demoReset').addEventListener('click', () => { inCompletionCycle=false; completionRequested=false; stageEventQueue=[]; clearStageDelayTimer(); clearInterval(cycleTimer); cycleTimer=null; activeStage=-1; lastAmountStage=-1; setAmount(0); });
+  window.addEventListener('keydown', e => {
+    if (e.ctrlKey && e.shiftKey && (e.code === 'KeyE' || e.key.toLowerCase() === 'e')) {
+      e.preventDefault();
+      openSettings(!settings.classList.contains('open'));
+    }
+    if (e.key === 'Escape' && settings.classList.contains('open')) openSettings(false);
+  });
+
+  // Public hooks for DonationAlerts direct socket integration.
+  window.setDonationAmount = value => setAmount(value);
+  window.setDonationGoal = value => setGoal(value);
+  window.setForestOpacity = value => setForestOpacity(value);
+  window.setStageDelay = value => setStageDelay(value);
+  window.setDonationStage = value => {
+    const s = Math.max(0, Math.min(7, Math.round(Number(value) || 0)));
+    // This API advances to the corresponding marker. Use setDonationAmount(goal)
+    // to complete the remaining segment and start the 100% slideshow.
+    setAmount(amountForStage(s));
+  };
+
+  // Adapter for the independent Sumerki Cloudflare bridge.
+  window.SumerkiWidget = {
+    getState: () => ({ current: amount, goal, currency: String(daCurrency || 'RUB') }),
+    setBaseline: state => {
+      if (!state || typeof state !== 'object') return;
+      const nextGoal = Number(state.goal_amount);
+      if (Number.isFinite(nextGoal) && nextGoal > 0 && Math.abs(nextGoal - goal) > 0.000001) setGoal(nextGoal);
+      if (state.currency) daCurrency = String(state.currency).toUpperCase();
+      const nextAmount = Number(state.current_amount);
+      if (Number.isFinite(nextAmount) && nextAmount >= 0) setAmount(nextAmount, { playSounds: false });
+    },
+    triggerDonation: value => {
+      const increment = Number(value);
+      if (Number.isFinite(increment) && increment > 0) setAmount(amount + increment, { playSounds: true });
+    }
+  };
+
+  loadSettings();
+  daLoadConfig();
+  buildStageAudioRows();
+  loadStageAudioFiles();
+  amountInput.max = String(goal);
+  amountInput.value = String(DEMO_DEFAULT_AMOUNT);
+  goalInput.value = String(goal);
+  const savedLiveAmount = daToken && daEnabled && daRealAmount !== null ? daRealAmount : DEMO_DEFAULT_AMOUNT;
+  setAmount(savedLiveAmount, { playSounds: false });
+  if (false && daToken && daEnabled) {
+    daConnect(true).catch(error => {
+      console.warn('Sumerki DonationAlerts startup connection:', error);
+      if (/Secret token|секретный токен/i.test(String(error && error.message || error))) {
+        daEnabled = false; daSaveConfig();
+        daSetStatus('Проверьте секретный токен DonationAlerts', 'error');
+        return;
+      }
+      daScheduleReconnect();
+    });
+  }
+  // Public testing hook for local QA only; it is not exposed as a visible UI control.
+  // Legacy direct-token donation hook disabled; OAuth bridge will provide events.
+  if (new URLSearchParams(location.search).get('editor') === '1') { document.body.classList.add('editor-enabled'); openSettings(true); }
 })();
 </script>
+<script src="./config.js"></script>
+<script src="./da-cloudflare.js"></script>
 </body>
 </html>

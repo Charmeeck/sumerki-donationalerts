@@ -1,184 +1,140 @@
+/* Sumerki Cloudflare bridge — diagnostic build 0.3.28 */
 'use strict';
 (() => {
-  let workerBase = String(window.SUMERKI_DA_WORKER || '');
-  while (workerBase.endsWith('/')) workerBase = workerBase.slice(0, -1);
+  const workerBase = String(window.SUMERKI_DA_WORKER || '').replace(/\/+$/, '');
   const params = new URLSearchParams(window.location.search);
   const widgetKey = String(params.get('key') || '').trim();
+  const debugMode = params.get('debug') === '1';
+  let debugPanel = null;
 
-  if (!widgetKey) {
-    console.warn('[Сумерки] В ссылке OBS отсутствует персональный ключ виджета.');
+  function report(message, isError = false) {
+    const text = '[Сумерки] ' + String(message);
+    if (isError) console.error(text); else console.info(text);
+    if (!debugMode) return;
+    if (!debugPanel) {
+      debugPanel = document.createElement('div');
+      debugPanel.id = 'sumerki-bridge-debug';
+      Object.assign(debugPanel.style, {
+        position: 'fixed', right: '12px', bottom: '12px', zIndex: '2147483647',
+        maxWidth: 'min(560px, calc(100vw - 24px))', padding: '9px 12px',
+        border: '1px solid #5b7898', borderRadius: '8px',
+        background: 'rgba(7, 18, 32, .94)', color: '#eaf4ff',
+        font: '12px/1.45 system-ui, sans-serif', whiteSpace: 'pre-wrap',
+        overflowWrap: 'anywhere', boxShadow: '0 4px 18px rgba(0,0,0,.35)',
+        pointerEvents: 'none'
+      });
+      (document.body || document.documentElement).appendChild(debugPanel);
+    }
+    debugPanel.textContent = 'Сумерки · диагностика\n' + String(message);
+    debugPanel.style.borderColor = isError ? '#d87575' : '#5b7898';
+  }
+
+  if (!workerBase) { report('Не задан адрес Worker в config.js.', true); return; }
+  if (!widgetKey) { report('Не найден параметр ?key= в URL источника OBS.', true); return; }
+  if (!window.SumerkiWidget || typeof window.SumerkiWidget.getState !== 'function' || typeof window.SumerkiWidget.setBaseline !== 'function') {
+    report('Мост загружен, но интерфейс window.SumerkiWidget не найден. Проверь основную страницу виджета.', true);
     return;
   }
-  if (!workerBase || workerBase.includes('REPLACE-WITH-YOUR-WORKER')) {
-    console.warn('[Сумерки] Не настроен адрес Cloudflare Worker в config.js.');
-    return;
-  }
 
-  let socket = null;
-  let retryTimer = null;
-  let retryCount = 0;
-  let stopped = false;
-  let pollTimer = null;
-  let pollInFlight = false;
-  let lastRealtimeAt = 0;
+  let socket = null, retryTimer = null, retryCount = 0, stopped = false;
+  let pollTimer = null, pollInFlight = false, lastRealtimeAt = 0;
+  report('Мост загружен. Проверяю доступ к серверу…');
 
-  // Резервная сверка с сервером: помогает OBS восстановить сумму,
-  // даже если WebSocket временно потерял событие или переподключается.
-  function applyServerState(state, source, requestStartedAt = 0) {
-    if (!state || !window.SumerkiWidget || typeof window.SumerkiWidget.getState !== 'function') return;
+  function applyState(state, source, requestStartedAt = 0) {
+    if (!state || !window.SumerkiWidget) return;
     const serverCurrent = Number(state.current_amount);
     const serverGoal = Number(state.goal_amount);
     const local = window.SumerkiWidget.getState();
     const localCurrent = Number(local.current);
-
-    if (!Number.isFinite(serverCurrent) || serverCurrent < 0) return;
-
-    // Не откатываем сумму ответом старого poll-запроса, если после его
-    // отправки уже пришло более новое событие по WebSocket.
-    const realtimeArrivedDuringPoll =
-      source === 'poll' && requestStartedAt > 0 && lastRealtimeAt > requestStartedAt;
-
-    if (serverCurrent > localCurrent + 0.000001) {
-      const difference = serverCurrent - localCurrent;
-      window.SumerkiWidget.triggerDonation(
-        difference,
-        source === 'poll' ? 'DonationAlerts · синхронизация' : 'DonationAlerts',
-        'server-total:' + String(serverCurrent)
-      );
-    } else if (serverCurrent < localCurrent - 0.000001 && !realtimeArrivedDuringPoll) {
-      // Сброс/ручная корректировка суммы в панели администратора.
-      window.SumerkiWidget.setBaseline({
-        current_amount: serverCurrent,
-        goal_amount: Number.isFinite(serverGoal) && serverGoal > 0 ? serverGoal : local.goal,
-        currency: state.currency || local.currency
-      });
+    if (!Number.isFinite(serverCurrent) || serverCurrent < 0) {
+      report('Сервер ответил, но текущая сумма имеет неверный формат.', true);
       return;
     }
-
-    // Цель и валюта тоже могут быть изменены в панели.
-    const currentAfterSync = window.SumerkiWidget.getState().current;
+    const realtimeDuringPoll = source === 'poll' && requestStartedAt > 0 && lastRealtimeAt > requestStartedAt;
+    if (serverCurrent > localCurrent + 0.000001) {
+      window.SumerkiWidget.triggerDonation(serverCurrent - localCurrent, 'DonationAlerts', 'server-total:' + serverCurrent);
+    } else if (serverCurrent < localCurrent - 0.000001 && !realtimeDuringPoll) {
+      window.SumerkiWidget.setBaseline({ current_amount: serverCurrent, goal_amount: serverGoal, currency: state.currency || local.currency });
+    }
     window.SumerkiWidget.setBaseline({
-      current_amount: currentAfterSync,
+      current_amount: window.SumerkiWidget.getState().current,
       goal_amount: Number.isFinite(serverGoal) && serverGoal > 0 ? serverGoal : local.goal,
       currency: state.currency || local.currency
     });
+    const after = window.SumerkiWidget.getState();
+    report('API доступен · ' + Number(after.current).toLocaleString('ru-RU') + ' / ' + Number(after.goal).toLocaleString('ru-RU') + ' ' + String(after.currency || ''));
+  }
+
+  async function loadState() {
+    const response = await fetch(workerBase + '/api/state?key=' + encodeURIComponent(widgetKey), { cache: 'no-store' });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || data.ok === false) throw new Error(data.error || ('HTTP ' + response.status));
+    return data;
   }
 
   async function pollState() {
     if (stopped || pollInFlight) return;
     pollInFlight = true;
-    const requestStartedAt = Date.now();
-    try {
-      const state = await loadState();
-      applyServerState(state, 'poll', requestStartedAt);
-    } catch (error) {
-      console.warn('[Сумерки] Резервная синхронизация не удалась:', error.message);
-    } finally {
-      pollInFlight = false;
-    }
+    const started = Date.now();
+    try { applyState(await loadState(), 'poll', started); }
+    catch (error) { report('Ошибка API: ' + (error.message || error), true); }
+    finally { pollInFlight = false; }
   }
 
   function startPolling() {
-    if (pollTimer || stopped) return;
-    pollState();
-    pollTimer = setInterval(pollState, 5000);
-  }
-
-  async function loadState() {
-    const response = await fetch(
-      workerBase + '/api/state?key=' + encodeURIComponent(widgetKey),
-      { cache: 'no-store' }
-    );
-    const data = await response.json().catch(() => ({}));
-    if (!response.ok || data.ok === false) {
-      throw new Error(data.error || ('Не удалось загрузить состояние: HTTP ' + response.status));
+    if (!pollTimer && !stopped) {
+      pollState();
+      pollTimer = setInterval(pollState, 5000);
     }
-    return data;
-  }
-
-  function applyState(state) {
-    if (!state || !window.SumerkiWidget || typeof window.SumerkiWidget.setBaseline !== 'function') return;
-    window.SumerkiWidget.setBaseline({
-      current_amount: Number(state.current_amount || 0),
-      goal_amount: Number(state.goal_amount || 1),
-      currency: String(state.currency || 'RUB')
-    });
   }
 
   function connect() {
     if (stopped || socket) return;
     const wsBase = workerBase.replace(/^http:/, 'ws:').replace(/^https:/, 'wss:');
-    const url = wsBase + '/live?key=' + encodeURIComponent(widgetKey);
-    const ws = new WebSocket(url);
+    const ws = new WebSocket(wsBase + '/live?key=' + encodeURIComponent(widgetKey));
     socket = ws;
-
-    ws.addEventListener('open', () => {
-      retryCount = 0;
-      console.info('[Сумерки] Live-подключение активно.');
-    });
-
+    ws.addEventListener('open', () => { retryCount = 0; report('Live-соединение с сервером открыто.'); });
     ws.addEventListener('message', event => {
       let data;
-      try { data = JSON.parse(event.data); } catch (_) { return; }
+      try { data = JSON.parse(event.data); } catch (_) { report('Получено непонятное WebSocket-сообщение.', true); return; }
       if (data.type === 'state') {
-        applyServerState(data.state, 'websocket');
+        applyState(data.state, 'websocket');
         lastRealtimeAt = Date.now();
         return;
       }
       if (data.type === 'donation') {
         lastRealtimeAt = Date.now();
-        if (data.current_amount != null) {
-          // Сверяем абсолютную сумму, а не прибавляем событие вслепую:
-          // это защищает от двойного начисления при гонке WebSocket и poll.
-          applyServerState({
-            current_amount: data.current_amount,
-            goal_amount: data.goal_amount,
-            currency: data.currency
-          }, 'websocket');
-        } else if (window.SumerkiWidget && typeof window.SumerkiWidget.triggerDonation === 'function') {
-          window.SumerkiWidget.triggerDonation(
-            Number(data.amount),
-            String(data.username || 'Аноним'),
-            'donationalerts:' + String(data.id)
-          );
-        }
+        if (data.current_amount != null) applyState({ current_amount: data.current_amount, goal_amount: data.goal_amount, currency: data.currency }, 'websocket');
+        else window.SumerkiWidget.triggerDonation(Number(data.amount), data.username || 'Зритель', 'donationalerts:' + data.id);
+        report('Получено live-событие доната.');
         return;
       }
-      if (data.type === 'status' && data.state === 'currency-mismatch') {
-        console.warn('[Сумерки] ' + String(data.message || 'Донат в другой валюте не засчитан.'));
-      }
+      if (data.type === 'status' && data.state === 'currency-mismatch') report(data.message || 'Донат в другой валюте не засчитан.', true);
     });
-
-    ws.addEventListener('close', () => {
+    ws.addEventListener('close', event => {
       if (socket === ws) socket = null;
+      report('Live-соединение закрыто (код ' + event.code + '). Повторное подключение…', true);
       scheduleReconnect();
     });
-    ws.addEventListener('error', () => {
-      try { ws.close(); } catch (_) {}
-    });
+    ws.addEventListener('error', () => { report('Ошибка WebSocket live-соединения. Резервная синхронизация API продолжится.', true); try { ws.close(); } catch (_) {} });
   }
 
   function scheduleReconnect() {
     if (stopped || retryTimer) return;
     const delay = Math.min(30000, 1200 * Math.pow(1.7, retryCount));
     retryCount = Math.min(retryCount + 1, 8);
-    retryTimer = setTimeout(() => {
-      retryTimer = null;
-      connect();
-    }, delay);
+    retryTimer = setTimeout(() => { retryTimer = null; connect(); }, delay);
   }
 
-  loadState()
-    .then(state => {
-      applyState(state);
-      connect();
-      startPolling();
-    })
-    .catch(error => {
-      console.error('[Сумерки]', error.message);
-      scheduleReconnect();
-      startPolling();
-    });
+  loadState().then(state => {
+    applyState(state, 'initial');
+    connect();
+    startPolling();
+  }).catch(error => {
+    report('Первичная проверка API не прошла: ' + (error.message || error), true);
+    scheduleReconnect();
+    startPolling();
+  });
 
   window.addEventListener('beforeunload', () => {
     stopped = true;
