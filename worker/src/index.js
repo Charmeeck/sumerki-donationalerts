@@ -198,9 +198,11 @@ function validateAmounts(body) {
   return { current, goal, currency };
 }
 function widgetUrl(env, key) {
-  // The visual Sumerki widget is kept as a local OBS file.
-  // The admin panel returns only the query fragment to append to that file URL.
-  return '?key=' + encodeURIComponent(key);
+  const base = String(env.WIDGET_PAGE_URL || '');
+  if (!base) throw new Error('Не задан WIDGET_PAGE_URL для виджета Сумерки.');
+  const url = new URL(base);
+  url.searchParams.set('key', key);
+  return url.toString();
 }
 async function createOwnerSession(accountId, env) {
   const token = randomHex(32);
