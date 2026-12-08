@@ -1,5 +1,3 @@
-PRAGMA foreign_keys = ON;
-
 CREATE TABLE IF NOT EXISTS app_settings (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     currency TEXT NOT NULL DEFAULT 'RUB' CHECK (length(currency) = 3),
