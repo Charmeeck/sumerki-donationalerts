@@ -1,0 +1,115 @@
+name: Publish Sumerki OBS widget
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "Sumerki_OBS_Widget_v0.3.28.zip"
+      - ".github/workflows/publish-sumerki-widget.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  publish-widget:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Validate and extract official 0.3.28 package
+        shell: bash
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          from zipfile import ZipFile
+          import shutil
+
+          archive = Path("Sumerki_OBS_Widget_v0.3.28.zip")
+          if not archive.is_file():
+              raise SystemExit("Upload Sumerki_OBS_Widget_v0.3.28.zip to the repository root first.")
+
+          required = [
+              "index.html",
+              "config.js",
+              "da-cloudflare.js",
+              "assets/forest_banner.jpg",
+              "assets/scenes/01_klass.webp",
+              "assets/scenes/02_mashina.webp",
+              "assets/scenes/03_priznanie.webp",
+              "assets/scenes/04_edvard.webp",
+              "assets/scenes/05_beysbol.webp",
+              "assets/scenes/06_zakusochnaya.webp",
+              "assets/scenes/07_vypusknoy.webp",
+          ]
+
+          staging = Path("/tmp/sumerki-widget")
+          if staging.exists():
+              shutil.rmtree(staging)
+          staging.mkdir(parents=True)
+
+          with ZipFile(archive) as zf:
+              names = set(zf.namelist())
+              missing = [name for name in required if name not in names]
+              if missing:
+                  raise SystemExit("Package is missing required files: " + ", ".join(missing))
+              bad = zf.testzip()
+              if bad:
+                  raise SystemExit("Archive integrity check failed at: " + bad)
+
+              html = zf.read("index.html").decode("utf-8")
+              if "window.SumerkiWidget" not in html:
+                  raise SystemExit("The HTML does not expose the expected SumerkiWidget API.")
+              if './config.js' not in html or './da-cloudflare.js' not in html:
+                  raise SystemExit("The HTML does not load the hosted Sumerki OAuth bridge.")
+              html = html.replace("Сумерки — донат-бар v0.3.27", "Сумерки — донат-бар v0.3.28")
+              (staging / "index.html").write_text(html, encoding="utf-8")
+
+              for name in names:
+                  if name.startswith("assets/") and not name.endswith("/"):
+                      target = staging / name
+                      target.parent.mkdir(parents=True, exist_ok=True)
+                      target.write_bytes(zf.read(name))
+
+              for name in ("config.js", "da-cloudflare.js"):
+                  (staging / name).write_bytes(zf.read(name))
+
+          widget = Path("widget")
+          if (widget / "assets").exists():
+              shutil.rmtree(widget / "assets")
+          (widget / "assets").mkdir(parents=True, exist_ok=True)
+
+          shutil.copy2(staging / "index.html", widget / "index.html")
+          shutil.copytree(staging / "assets", widget / "assets", dirs_exist_ok=True)
+          shutil.copy2(staging / "config.js", widget / "config.js")
+          shutil.copy2(staging / "da-cloudflare.js", widget / "da-cloudflare.js")
+
+          # Ensure the temporary text placeholders from the earlier incomplete
+          # attempt are gone; only the real binary assets from the ZIP remain.
+          for placeholder in widget.rglob("*.b64"):
+              placeholder.unlink()
+
+          expected_images = [widget / name for name in required if name.startswith("assets/")]
+          for path in expected_images:
+              if not path.is_file() or path.stat().st_size < 1000:
+                  raise SystemExit("Published asset is missing or unexpectedly small: " + str(path))
+
+          print("Validated and extracted Sumerki v0.3.28: visual HTML, OAuth bridge, background, and seven stages.")
+          PY
+
+      - name: Remove uploaded transfer archive and commit hosted widget
+        shell: bash
+        run: |
+          rm -f Sumerki_OBS_Widget_v0.3.28.zip
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A widget Sumerki_OBS_Widget_v0.3.28.zip
+          if git diff --cached --quiet; then
+            echo "No widget files changed."
+          else
+            git commit -m "Publish Sumerki OBS widget v0.3.28 to GitHub Pages"
+            git push
+          fi
