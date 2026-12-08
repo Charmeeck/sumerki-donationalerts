@@ -28,6 +28,16 @@ def main() -> None:
     STAGE.mkdir(parents=True, exist_ok=True)
 
     copy_file("admin.html")
+    (STAGE / "index.html").write_text(
+        """<!doctype html>
+<html lang="ru">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Сумерки — панель управления</title>
+<style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#081321;color:#eef5fb;font:16px/1.5 system-ui,Arial,sans-serif}main{max-width:620px;margin:24px;padding:32px;border:1px solid #40556c;border-radius:18px;background:#102033}a{color:#9ed5ff}h1{margin-top:0}</style></head>
+<body><main><h1>Сумерки</h1><p>Панель управления отдельной интеграцией DonationAlerts.</p><p><a href="./admin.html">Открыть админ-панель</a></p><p>Персональная ссылка OBS создаётся в админ-панели после подключения DonationAlerts.</p></main></body>
+</html>
+""",
+        encoding="utf-8"
+    )
     (STAGE / "config.js").write_text(
         "// Worker endpoint for the new owner. Replace after creating the Worker.\n"
         "window.SUMERKI_DA_WORKER = 'https://sumerki-donations.YOUR-SUBDOMAIN.workers.dev';\n",
