@@ -1,4 +1,4 @@
-/* Sumerki Cloudflare bridge — diagnostic build 0.3.28 */
+/* Sumerki Cloudflare bridge — diagnostic build 0.3.30 */
 'use strict';
 (() => {
   const workerBase = String(window.SUMERKI_DA_WORKER || '').replace(/\/+$/, '');
@@ -62,7 +62,7 @@
       currency: state.currency || local.currency
     });
     const after = window.SumerkiWidget.getState();
-    report('API доступен · ' + Number(after.current).toLocaleString('ru-RU') + ' / ' + Number(after.goal).toLocaleString('ru-RU') + ' ' + String(after.currency || ''));
+    report('API доступен · ' + Number(after.current).toLocaleString('ru-RU') + ' / ' + Number(after.goal).toLocaleString('ru-RU') + ' ' + String(after.currency || '') + ' · задержка кадра/звука: ' + Number(after.stageDelaySeconds ?? 30) + ' с');
   }
 
   async function loadState() {
