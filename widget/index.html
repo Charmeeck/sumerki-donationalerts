@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Сумерки — донат-бар v0.3.31</title>
+<title>Сумерки — донат-бар v0.3.32</title>
 <style>
   :root {
     --forest-opacity: .36;
@@ -1352,7 +1352,18 @@
 
   // Adapter for the independent Sumerki Cloudflare bridge.
   window.SumerkiWidget = {
-    getState: () => ({ current: amount, goal, currency: String(daCurrency || 'RUB'), stageDelaySeconds }),
+    getState: () => ({
+      current: amount,
+      goal,
+      currency: String(daCurrency || 'RUB'),
+      stageDelaySeconds,
+      activeStage,
+      lastAmountStage,
+      queuedStages: stageEventQueue.length,
+      nextPhotoInSeconds: stageEventQueue.length
+        ? Math.max(0, (stageEventQueue[0].dueAt - Date.now()) / 1000)
+        : 0
+    }),
     setBaseline: state => {
       if (!state || typeof state !== 'object') return;
       const nextGoal = Number(state.goal_amount);
@@ -1399,7 +1410,7 @@
   if (new URLSearchParams(location.search).get('editor') === '1') { document.body.classList.add('editor-enabled'); openSettings(true); }
 })();
 </script>
-<script src="./config.js"></script>
-<script src="./da-cloudflare.js"></script>
+<script src="./config.js?v=0.3.32"></script>
+<script src="./da-cloudflare.js?v=0.3.32"></script>
 </body>
 </html>
