@@ -116,13 +116,13 @@ th{color:#9edfff}
 
   <section class="card" id="obsCard" hidden>
     <h2>3. Подключение локального виджета к OBS</h2>
-    <p>Сумерки остаются локальным файлом на компьютере. Скопируй параметр ниже и добавь его в конец file-URL виджета в OBS: .../index.html?key=...</p>
+    <p>Это готовая персональная ссылка на виджет. Скопируй её целиком и вставь в OBS как источник «Браузер». Путь к локальному файлу больше не нужен.</p>
     <div id="obsUrl" class="url"></div>
     <div class="actions">
       <button id="copyUrlBtn">Скопировать параметр</button>
       <button id="rotateUrlBtn" class="secondary">Создать новый ключ</button>
     </div>
-    <p class="small">В OBS открой свойства Browser Source, отключи флажок «Локальный файл» и укажи полный путь к своему index.html в формате file:///C:/.../index.html, затем добавь скопированный параметр. Размер виджета оставь как в текущей сцене. После смены ключа обнови параметр в OBS.</p>
+    <p class="small">В OBS: Источник → Браузер → вставь готовую ссылку. Размер: 1920 × 1080. Флажок «Локальный файл» должен быть выключен. После смены ссылки просто замени URL в свойствах источника.</p>
     <div id="urlStatus" class="status good"></div>
   </section>
 
@@ -423,7 +423,7 @@ th{color:#9edfff}
     if (!currentWidgetUrl) return;
     try {
       await navigator.clipboard.writeText(currentWidgetUrl);
-      show('urlStatus', 'Параметр ключа скопирован. Добавь его к file-URL локального index.html в OBS.', 'good');
+      show('urlStatus', 'Готовая персональная ссылка скопирована. Вставь её в OBS как Browser Source.', 'good');
     } catch (_) {
       show('urlStatus', 'Не удалось скопировать автоматически. Выдели ссылку и скопируй вручную.', 'bad');
     }
@@ -435,7 +435,7 @@ th{color:#9edfff}
       const result = await api('/api/widget/rotate', 'POST', {});
       currentWidgetUrl = result.widget_url;
       $('obsUrl').textContent = currentWidgetUrl;
-      show('urlStatus', 'Создан новый ключ. Обнови параметр в file-URL виджета в OBS.', 'good');
+      show('urlStatus', 'Создана новая персональная ссылка. Обнови URL в OBS.', 'good');
     } catch (error) {
       show('urlStatus', error.message, 'bad');
     }
