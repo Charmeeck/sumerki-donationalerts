@@ -21,6 +21,6 @@ migrations_dir = "migrations"
 name = "DA_STREAM"
 class_name = "DonationAlertsStream"
 
-[[migrations]]
-tag = "v1"
-new_sqlite_classes = ["DonationAlertsStream"]
+[exports.DonationAlertsStream]
+type = "durable-object"
+storage = "sqlite"
