@@ -1,4 +1,4 @@
-/* Sumerki Cloudflare bridge — diagnostic build 0.3.30 */
+/* Sumerki Cloudflare bridge — diagnostic build 0.3.31 */
 'use strict';
 (() => {
   const workerBase = String(window.SUMERKI_DA_WORKER || '').replace(/\/+$/, '');
