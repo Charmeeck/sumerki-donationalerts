@@ -27,7 +27,7 @@
 ## Первоначальная настройка владельцем
 
 1. Подключить Cloudflare Worker Builds к этому репозиторию, корневая папка /worker.
-2. В Worker добавить Secrets: DA_CLIENT_ID, DA_CLIENT_SECRET, APP_ENCRYPTION_KEY, INTERNAL_SECRET.
+2. Открыть генератор ключей https://charmeeck.github.io/sumerki-donationalerts/generate-secrets.html и создать APP_ENCRYPTION_KEY и INTERNAL_SECRET. Значения добавить в Worker Secrets вместе с DA_CLIENT_ID и DA_CLIENT_SECRET.
 3. Создать отдельное OAuth-приложение DonationAlerts для «Сумерек» с callback:
    https://sumerki-donations.charmwizard.workers.dev/oauth/callback
 4. Выдать только scopes oauth-user-show и oauth-donation-subscribe.
