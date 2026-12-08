@@ -1,4 +1,4 @@
-/* Sumerki Cloudflare bridge — diagnostic build 0.3.31 */
+/* Sumerki Cloudflare bridge — diagnostic build 0.3.32 */
 'use strict';
 (() => {
   const workerBase = String(window.SUMERKI_DA_WORKER || '').replace(/\/+$/, '');
@@ -50,19 +50,42 @@
       report('Сервер ответил, но текущая сумма имеет неверный формат.', true);
       return;
     }
+
     const realtimeDuringPoll = source === 'poll' && requestStartedAt > 0 && lastRealtimeAt > requestStartedAt;
+    let action = 'без изменения суммы';
     if (serverCurrent > localCurrent + 0.000001) {
-      window.SumerkiWidget.triggerDonation(serverCurrent - localCurrent, 'DonationAlerts', 'server-total:' + serverCurrent);
+      const increment = serverCurrent - localCurrent;
+      action = 'новый прирост +' + Number(increment).toLocaleString('ru-RU');
+      window.SumerkiWidget.triggerDonation(increment, 'DonationAlerts', 'server-total:' + serverCurrent);
     } else if (serverCurrent < localCurrent - 0.000001 && !realtimeDuringPoll) {
-      window.SumerkiWidget.setBaseline({ current_amount: serverCurrent, goal_amount: serverGoal, currency: state.currency || local.currency });
+      action = 'синхронизация базовой суммы';
+      window.SumerkiWidget.setBaseline({
+        current_amount: serverCurrent,
+        goal_amount: serverGoal,
+        currency: state.currency || local.currency
+      });
     }
+
+    // Only sync goal/currency here. Do not send the current amount again:
+    // a duplicate baseline call after triggerDonation() used to replace the
+    // queued photo/sound transition with an immediate silent transition.
     window.SumerkiWidget.setBaseline({
-      current_amount: window.SumerkiWidget.getState().current,
-      goal_amount: Number.isFinite(serverGoal) && serverGoal > 0 ? serverGoal : local.goal,
+      goal_amount: Number.isFinite(serverGoal) && serverGoal > 0 ? serverGoal : undefined,
       currency: state.currency || local.currency
     });
+
     const after = window.SumerkiWidget.getState();
-    report('API доступен · ' + Number(after.current).toLocaleString('ru-RU') + ' / ' + Number(after.goal).toLocaleString('ru-RU') + ' ' + String(after.currency || '') + ' · задержка кадра/звука: ' + Number(after.stageDelaySeconds ?? 30) + ' с');
+    const queueInfo = Number(after.queuedStages || 0)
+      ? ' · кадров в очереди: ' + Number(after.queuedStages) + ' · до следующего: ' + Number(after.nextPhotoInSeconds || 0).toFixed(1) + ' с'
+      : ' · очередь кадров пуста';
+    report(
+      'API доступен · ' +
+      Number(after.current).toLocaleString('ru-RU') + ' / ' +
+      Number(after.goal).toLocaleString('ru-RU') + ' ' +
+      String(after.currency || '') +
+      ' · задержка: ' + Number(after.stageDelaySeconds ?? 30) + ' с' +
+      ' · действие: ' + action + queueInfo
+    );
   }
 
   async function loadState() {
