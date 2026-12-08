@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Сумерки — донат-бар v0.3.30</title>
+<title>Сумерки — донат-бар v0.3.31</title>
 <style>
   :root {
     --forest-opacity: .36;
@@ -1359,7 +1359,14 @@
       if (Number.isFinite(nextGoal) && nextGoal > 0 && Math.abs(nextGoal - goal) > 0.000001) setGoal(nextGoal);
       if (state.currency) daCurrency = String(state.currency).toUpperCase();
       const nextAmount = Number(state.current_amount);
-      if (Number.isFinite(nextAmount) && nextAmount >= 0) setAmount(nextAmount, { playSounds: false });
+      // Do not re-apply an unchanged amount: the bridge may already have
+      // advanced it through triggerDonation(), which schedules milestone
+      // photos/sounds. Re-applying the same amount silently would bypass
+      // that delay and reveal the photo immediately.
+      if (Number.isFinite(nextAmount) && nextAmount >= 0 &&
+          Math.abs(nextAmount - amount) > 0.000001) {
+        setAmount(nextAmount, { playSounds: false });
+      }
     },
     triggerDonation: value => {
       const increment = Number(value);
