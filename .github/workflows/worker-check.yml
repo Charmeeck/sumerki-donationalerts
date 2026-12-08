@@ -1,31 +1,138 @@
-name: Worker syntax check
+name: Check Sumerki DonationAlerts integration
 
 on:
   push:
     branches: [main]
     paths:
       - "worker/**"
+      - "admin.html"
       - ".github/workflows/worker-check.yml"
   pull_request:
     paths:
       - "worker/**"
+      - "admin.html"
       - ".github/workflows/worker-check.yml"
+  workflow_dispatch:
 
 jobs:
-  syntax:
+  checks:
     runs-on: ubuntu-latest
     steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
         with:
-          node-version: "22"
-      - name: Check Worker JavaScript syntax
-        run: node --check worker/src/index.js
-      - name: Install Worker dependencies
+          node-version: 22
+      - name: Check Cloudflare Worker syntax
+        run: node --input-type=module --check < worker/src/index.js
+      - name: Check inline scripts in admin page
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          source = Path("admin.html").read_text(encoding="utf-8")
+          out = Path("/tmp/sumerki-inline-checks")
+          out.mkdir(exist_ok=True)
+          cursor = 0
+          count = 0
+          while True:
+              start = source.find("<script", cursor)
+              if start < 0:
+                  break
+              open_end = source.find(">", start)
+              close = source.find("</script>", open_end)
+              if open_end < 0 or close < 0:
+                  raise SystemExit("Malformed script tag in admin.html")
+              code = source[open_end + 1:close]
+              if code.strip():
+                  (out / f"admin-{count}.js").write_text(code, encoding="utf-8")
+                  count += 1
+              cursor = close + len("</script>")
+          if count == 0:
+              raise SystemExit("No inline admin script was found.")
+          print(f"Prepared {count} inline script(s).")
+          PY
+          for file in /tmp/sumerki-inline-checks/*.js; do node --check "$file"; done
+      - name: Guard Durable Object status reads
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          source = Path("worker/src/index.js").read_text(encoding="utf-8")
+          if "storage.get([" in source:
+              raise SystemExit("Use individual Durable Object storage.get(key) calls.")
+          required = [
+              "const listenerState = await this.ctx.storage.get('listener_state');",
+              "const lastError = await this.ctx.storage.get('last_error');",
+              "const lastConnectedAt = await this.ctx.storage.get('last_connected_at');"
+          ]
+          for item in required:
+              if item not in source:
+                  raise SystemExit("Missing explicit status read: " + item)
+          print("Durable Object status reads are valid.")
+          PY
+      - name: Test DonationAlerts Centrifugo donation envelope
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          source = Path("worker/src/index.js").read_text(encoding="utf-8")
+          helper_start = source.index("function extractDonationPublication(message) {")
+          helper_end = source.index(chr(10) + "function listener(env, accountId)", helper_start)
+          helper = source[helper_start:helper_end]
+          parser_start = source.index("  extractDonation(value) {")
+          parser_end = source.index(chr(10) + "  async subscribeToDonations()", parser_start)
+          parser = source[parser_start:parser_end].replace("  extractDonation(value) {", "function extractDonation(value) {", 1)
+          test = helper + chr(10) + parser + chr(10) + """
+          const assert = require('node:assert/strict');
+          const event = {
+            result: {
+              channel: '$alerts:donation_12345',
+              data: { seq: 15, data: {
+                id: 987654321, name: 'donation', username: 'TestViewer',
+                message: 'Sumerki test', amount: 100, currency: 'RUB',
+                created_at: '2026-12-08 12:30:00', reason: 'new'
+              }}
+            }
+          };
+          const publication = extractDonationPublication(event);
+          assert.ok(publication);
+          assert.equal(publication.channel, '$alerts:donation_12345');
+          const donation = extractDonation(publication.payload);
+          assert.ok(donation);
+          assert.equal(String(donation.id), '987654321');
+          assert.equal(Number(donation.amount), 100);
+          assert.equal(donation.currency, 'RUB');
+          assert.equal(donation.username, 'TestViewer');
+          console.log('DonationAlerts Centrifugo envelope parsed successfully.');
+          """
+          Path("/tmp/test-sumerki-donation.cjs").write_text(test, encoding="utf-8")
+          PY
+          node /tmp/test-sumerki-donation.cjs
+      - name: Validate D1 schema and duplicate protection
+        run: |
+          python - <<'PY'
+          import sqlite3
+          from pathlib import Path
+          db = sqlite3.connect(":memory:")
+          db.execute("PRAGMA foreign_keys = ON")
+          db.executescript(Path("worker/migrations/0001_initial.sql").read_text(encoding="utf-8"))
+          account_sql = """INSERT INTO accounts
+            (account_id,da_user_id,username,payload_enc,token_expires_at,current_amount,goal_amount,currency,widget_key_hash,widget_key_enc,created_at,updated_at)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?)"""
+          def add_account(account_id, user_id, key_hash):
+              db.execute(account_sql, (account_id,user_id,"Streamer","encrypted",9999999999999,100,1000,"RUB",key_hash,"encrypted-key","2026-12-08T00:00:00Z","2026-12-08T00:00:00Z"))
+          add_account("a1","da-user-1","widget-hash-1")
+          add_account("a2","da-user-2","widget-hash-2")
+          donation_sql = """INSERT OR IGNORE INTO donations
+            (account_id,donation_id,username,amount,currency,message,created_at,counted)
+            VALUES (?,?,?,?,?,?,?,?)"""
+          row=("a1","same-event","Alice",50,"RUB","","2026-12-08T00:00:00Z",1)
+          db.execute(donation_sql,row); db.execute(donation_sql,row)
+          db.execute(donation_sql,("a2","same-event","Bob",70,"RUB","","2026-12-08T00:00:00Z",1))
+          rows=db.execute("SELECT account_id,COUNT(*) FROM donations GROUP BY account_id ORDER BY account_id").fetchall()
+          assert rows == [("a1",1),("a2",1)], rows
+          assert db.execute("SELECT COUNT(*) FROM accounts").fetchone()[0] == 2
+          print("D1 schema and account-scoped duplicate protection OK.")
+          PY
+      - name: Validate Wrangler configuration
         working-directory: worker
-        run: npm install
-      - name: Validate Wrangler bundle and configuration
-        working-directory: worker
-        run: npx wrangler deploy --dry-run
+        run: |
+          npm install
+          npx wrangler deploy --dry-run
