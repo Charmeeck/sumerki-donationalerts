@@ -35,6 +35,12 @@
 
 В репозитории нет действительных секретов. Не добавляй сюда реальные Client Secret, Access Token, Refresh Token, пароль панели или ключ шифрования.
 
+## Публикация визуального виджета
+
+1. Загрузить `Sumerki_OBS_Widget_v0.3.28.zip` в корень репозитория и сохранить commit в `main`.
+2. GitHub Actions проверит архив, опубликует `index.html`, `assets/`, `config.js` и `da-cloudflare.js` в `/widget/`, затем удалит ZIP из рабочей ветки.
+3. После обновления GitHub Pages панель выдаёт полный URL `https://charmeeck.github.io/sumerki-donationalerts/widget/index.html?key=...` для Browser Source OBS.
+
 ## Состояние
 
 Код Worker, панель администратора, миграция D1 и автоматические проверки подготовлены. Полноценное подключение ещё требует публикации Worker с Durable Object binding и добавления четырёх Cloudflare Secrets, затем тестового доната.
