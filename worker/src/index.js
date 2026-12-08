@@ -16,7 +16,7 @@ function json(data, status = 200, headers = {}) {
     }, headers)
   });
 }
-function corsHeaders(request, env) {
+function corsHeaders(request, env, allowLocalFile = false) {
   const h = new Headers({
     'Vary': 'Origin',
     'Access-Control-Allow-Methods': 'GET,POST,OPTIONS',
@@ -25,20 +25,21 @@ function corsHeaders(request, env) {
   });
   const origin = request.headers.get('Origin');
   if (origin && origin === env.ALLOWED_ORIGIN) h.set('Access-Control-Allow-Origin', origin);
+  else if (allowLocalFile && origin === 'null') h.set('Access-Control-Allow-Origin', '*');
   return h;
 }
-function withCors(response, request, env) {
+function withCors(response, request, env, allowLocalFile = false) {
   const headers = new Headers(response.headers);
-  for (const [key, value] of corsHeaders(request, env)) headers.set(key, value);
+  for (const [key, value] of corsHeaders(request, env, allowLocalFile)) headers.set(key, value);
   return new Response(response.body, {
     status: response.status,
     statusText: response.statusText,
     headers
   });
 }
-function originAllowed(request, env) {
+function originAllowed(request, env, allowLocalFile = false) {
   const origin = request.headers.get('Origin');
-  return !origin || origin === env.ALLOWED_ORIGIN;
+  return !origin || origin === env.ALLOWED_ORIGIN || (allowLocalFile && origin === 'null');
 }
 function randomHex(bytes = 32) {
   const data = crypto.getRandomValues(new Uint8Array(bytes));
@@ -197,10 +198,9 @@ function validateAmounts(body) {
   return { current, goal, currency };
 }
 function widgetUrl(env, key) {
-  const base = String(env.WIDGET_PAGE_URL || '');
-  const url = new URL(base);
-  url.searchParams.set('key', key);
-  return url.toString();
+  // The visual Sumerki widget is kept as a local OBS file.
+  // The admin panel returns only the query fragment to append to that file URL.
+  return '?key=' + encodeURIComponent(key);
 }
 async function createOwnerSession(accountId, env) {
   const token = randomHex(32);
@@ -451,12 +451,13 @@ export default {
   async fetch(request, env) {
     try {
       const path = new URL(request.url).pathname;
+      const allowLocalWidget = path === '/live' || path === '/api/state';
       if (request.method === 'OPTIONS') {
-        if (!originAllowed(request, env)) return json({ ok: false, error: 'Origin не разрешён.' }, 403);
-        return new Response(null, { status: 204, headers: corsHeaders(request, env) });
+        if (!originAllowed(request, env, allowLocalWidget)) return json({ ok: false, error: 'Origin не разрешён.' }, 403);
+        return new Response(null, { status: 204, headers: corsHeaders(request, env, path === '/api/state') });
       }
       if (path === '/oauth/callback') return await api(request, env);
-      if (!originAllowed(request, env)) return json({ ok: false, error: 'Origin не разрешён.' }, 403);
+      if (!originAllowed(request, env, allowLocalWidget)) return json({ ok: false, error: 'Origin не разрешён.' }, 403);
 
       if (path === '/live') {
         if (request.headers.get('Upgrade') !== 'websocket') {
@@ -473,7 +474,7 @@ export default {
         });
       }
 
-      return withCors(await api(request, env), request, env);
+      return withCors(await api(request, env), request, env, path === '/api/state');
     } catch (error) {
       console.error('Worker request failed:', error && error.message || error);
       return withCors(json({ ok: false, error: 'Внутренняя ошибка Worker. Проверь Worker Logs.' }, 500), request, env);
